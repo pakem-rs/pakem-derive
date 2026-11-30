@@ -6,6 +6,23 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.1.0] - 2026-12-01
+
+### ⚡ Compile-Time SQL, Typed Columns & Native Execution (`pakem-orm` Ready)
+- **Safety & Hygiene (P0 & P5)**:
+  - Mengganti `panic!` dan error atribut yang diabaikan (`#[pakem(...)]`, `#[table(...)]`, `#[column(...)]`, `#[rule(...)]`) menjadi `syn::Error` dengan *span* yang akurat.
+  - Menambahkan deteksi tipe integer/boolean via AST `syn::Type` (`is_int_or_bool_type`) tanpa stringification.
+  - Menghapus fallback `SELECT COALESCE(MAX(pk), 0)` pada `save()` non-Postgres; kini memakai `RETURNING` (PostgreSQL & SQLite) dan `LAST_INSERT_ID()` pada koneksi yang sama (MySQL).
+  - Menambahkan `#[pakem(naming = "snake_plural")]`, `#[pakem(crate = "...")]`, `#[automatically_derived]`, dan konstanta `Model::COLUMNS`.
+- **Compile-Time SQL & Typed Columns (P1)**:
+  - Menghasilkan literal SQL statis per backend (`Postgres`, `MySql`, `Sqlite`, `Mssql`) untuk `find`, `all`, `save`, dan `delete` tanpa `format!` atau `prepare_sql` di *hot path*.
+  - Menghasilkan konstanta kolom bertipe `Column<Self, T>` untuk setiap field model.
+- **Native Pool & Positional `FromRow` Decode (P2 & P4)**:
+  - `find`, `all`, `save`, dan `delete` langsung mengeksekusi via `pg_pool`, `sqlite_pool`, atau `mysql_pool` jika tersedia dengan `#[inline]` positional `Row::try_get(row, idx)`.
+- Menetapkan MSRV `rust-version = "1.85"` (Edition 2024).
+
+---
+
 ## [1.0.5] - 2026-11-27
 
 ### 🐛 Perbaikan Bug & Keandalan Macro

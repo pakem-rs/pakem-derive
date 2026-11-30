@@ -1,7 +1,8 @@
 [package]
 name = "pakem-derive"
-version = "1.0.5"
+version = "1.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Procedural macros for Pakem Framework (PakemModel ORM derive, declarative form validation, and routing)"
 license = "MIT"
 repository = "https://github.com/pakem-rs/framework"

@@ -1,6 +1,6 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Attribute, ItemStruct, LitStr};
+use syn::{parse_macro_input, Attribute, ItemStruct, LitStr, Result};
 
 /// Attribute macro untuk mendeklarasikan Validasi Form dengan gaya yang lebih manusiawi.
 /// Contoh:
@@ -12,69 +12,92 @@ use syn::{parse_macro_input, Attribute, ItemStruct, LitStr};
 /// }
 /// ```
 #[proc_macro_attribute]
-pub fn pakem_form(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let mut input_struct = parse_macro_input!(item as ItemStruct);
+pub fn pakem_form(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        let ts = proc_macro2::TokenStream::from(attr);
+        return syn::Error::new_spanned(ts, "#[pakem_form] tidak menerima argumen")
+            .into_compile_error()
+            .into();
+    }
+    let input_struct = parse_macro_input!(item as ItemStruct);
+    match expand_pakem_form(input_struct) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
 
+fn expand_pakem_form(mut input_struct: ItemStruct) -> Result<proc_macro2::TokenStream> {
     for field in input_struct.fields.iter_mut() {
         let mut new_attrs = Vec::new();
         let mut validate_tokens = Vec::new();
 
         for attr in field.attrs.drain(..) {
             if attr.path().is_ident("rule") {
-                if let Ok(lit_str) = attr.parse_args::<LitStr>() {
-                    let rule_str = lit_str.value();
-                    let rules: Vec<&str> = rule_str.split('|').collect();
+                let lit_str = attr.parse_args::<LitStr>()?;
+                let rule_str = lit_str.value();
+                let rules: Vec<&str> = rule_str.split('|').collect();
 
-                    let mut min_val: Option<u64> = None;
-                    let mut max_val: Option<u64> = None;
-                    let mut length_msg = String::from("Format panjang karakter tidak sesuai");
+                let mut min_val: Option<u64> = None;
+                let mut max_val: Option<u64> = None;
+                let mut length_msg = String::from("Format panjang karakter tidak sesuai");
 
-                    for rule in rules {
-                        let rule = rule.trim();
-                        if rule == "required" {
-                            if min_val.is_none() {
-                                min_val = Some(1);
-                                length_msg = "Field ini wajib diisi".to_string();
-                            }
-                        } else if rule == "email" {
-                            validate_tokens
-                                .push(quote! { email(message = "Format email tidak valid") });
-                        } else if rule == "url" {
-                            validate_tokens
-                                .push(quote! { url(message = "Format URL tidak valid") });
-                        } else if rule.starts_with("min:") {
-                            if let Some(val) = rule.strip_prefix("min:") {
-                                if let Ok(num) = val.parse::<u64>() {
-                                    min_val = Some(num);
-                                    length_msg = format!("Minimal {} karakter", num);
-                                }
-                            }
-                        } else if rule.starts_with("max:") {
-                            if let Some(val) = rule.strip_prefix("max:") {
-                                if let Ok(num) = val.parse::<u64>() {
-                                    max_val = Some(num);
-                                    if length_msg == "Field ini wajib diisi"
-                                        || length_msg == "Format panjang karakter tidak sesuai"
-                                    {
-                                        length_msg = format!("Maksimal {} karakter", num);
-                                    }
-                                }
-                            }
+                for rule in rules {
+                    let rule = rule.trim();
+                    if rule == "required" {
+                        if min_val.is_none() {
+                            min_val = Some(1);
+                            length_msg = "Field ini wajib diisi".to_string();
                         }
+                    } else if rule == "email" {
+                        validate_tokens
+                            .push(quote! { email(message = "Format email tidak valid") });
+                    } else if rule == "url" {
+                        validate_tokens
+                            .push(quote! { url(message = "Format URL tidak valid") });
+                    } else if let Some(val) = rule.strip_prefix("min:") {
+                        let num = val.parse::<u64>().map_err(|_| {
+                            syn::Error::new(
+                                lit_str.span(),
+                                format!("Aturan min harus berupa angka positif: '{}'", rule),
+                            )
+                        })?;
+                        min_val = Some(num);
+                        length_msg = format!("Minimal {} karakter", num);
+                    } else if let Some(val) = rule.strip_prefix("max:") {
+                        let num = val.parse::<u64>().map_err(|_| {
+                            syn::Error::new(
+                                lit_str.span(),
+                                format!("Aturan max harus berupa angka positif: '{}'", rule),
+                            )
+                        })?;
+                        max_val = Some(num);
+                        if length_msg == "Field ini wajib diisi"
+                            || length_msg == "Format panjang karakter tidak sesuai"
+                        {
+                            length_msg = format!("Maksimal {} karakter", num);
+                        }
+                    } else if !rule.is_empty() {
+                        return Err(syn::Error::new(
+                            lit_str.span(),
+                            format!(
+                                "Aturan #[rule] tidak dikenal: '{}'. Gunakan: required, email, url, min:<n>, max:<n>",
+                                rule
+                            ),
+                        ));
                     }
+                }
 
-                    if min_val.is_some() || max_val.is_some() {
-                        let mut length_args = Vec::new();
-                        if let Some(min) = min_val {
-                            length_args.push(quote! { min = #min });
-                        }
-                        if let Some(max) = max_val {
-                            length_args.push(quote! { max = #max });
-                        }
-                        length_args.push(quote! { message = #length_msg });
-
-                        validate_tokens.push(quote! { length(#(#length_args),*) });
+                if min_val.is_some() || max_val.is_some() {
+                    let mut length_args = Vec::new();
+                    if let Some(min) = min_val {
+                        length_args.push(quote! { min = #min });
                     }
+                    if let Some(max) = max_val {
+                        length_args.push(quote! { max = #max });
+                    }
+                    length_args.push(quote! { message = #length_msg });
+
+                    validate_tokens.push(quote! { length(#(#length_args),*) });
                 }
             } else {
                 new_attrs.push(attr);
@@ -95,56 +118,188 @@ pub fn pakem_form(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let vis = &input_struct.vis;
     let fields = &input_struct.fields;
 
-    let expanded = quote! {
+    Ok(quote! {
         #[derive(serde::Deserialize, serde::Serialize, validator::Validate)]
         #vis struct #name #fields
-    };
-
-    TokenStream::from(expanded)
+    })
 }
 
 /// Derive macro untuk mengimplementasikan trait Model secara otomatis di Pakem Framework.
 #[proc_macro_derive(PakemModel, attributes(table, primary_key, column, pakem, soft_deletes))]
 pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as ItemStruct);
+    let input = parse_macro_input!(input as syn::DeriveInput);
+    match expand_pakem_model(&input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+fn validate_sql_ident(name: &str, span: proc_macro2::Span, kind: &str) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || name.bytes().next().is_some_and(|b| b.is_ascii_digit())
+    {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "nama {} '{}' tidak valid: hanya boleh huruf ASCII, angka, dan underscore (tidak diawali angka)",
+                kind, name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn to_snake_plural(ident: &str) -> String {
+    let mut out = String::with_capacity(ident.len() + 4);
+    for (i, ch) in ident.chars().enumerate() {
+        if ch.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    if !out.ends_with('s') {
+        out.push('s');
+    }
+    out
+}
+
+/// Deteksi apakah `syn::Type` adalah tipe integer atau `bool` (termasuk di dalam `Option<T>`)
+/// menggunakan AST `syn::Type` tanpa melakukan stringification.
+fn is_int_or_bool_type(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(tp) => {
+            let Some(seg) = tp.path.segments.last() else {
+                return false;
+            };
+            let ident_str = seg.ident.to_string();
+            if matches!(
+                ident_str.as_str(),
+                "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" | "bool"
+            ) {
+                return true;
+            }
+            if ident_str == "Option" {
+                if let syn::PathArguments::AngleBracketed(ref args) = seg.arguments {
+                    for arg in &args.args {
+                        if let syn::GenericArgument::Type(inner) = arg {
+                            return is_int_or_bool_type(inner);
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStream> {
     let name = &input.ident;
 
-    // Ambil nama tabel dari atribut #[table("...")] atau #[pakem(table = "...")]
-    let mut table_name = format!("{}s", name.to_string().to_lowercase());
-    for attr in &input.attrs {
-        if attr.path().is_ident("table") {
-            if let Ok(lit) = attr.parse_args::<LitStr>() {
-                table_name = lit.value();
-            }
-        } else if attr.path().is_ident("pakem") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("table") {
-                    let value = meta.value()?;
-                    let s: LitStr = value.parse()?;
-                    table_name = s.value();
-                    Ok(())
-                } else {
-                    Ok(())
-                }
-            });
-        }
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "PakemModel belum mendukung struct dengan generic parameters",
+        ));
     }
 
     // Ambil nama-nama field untuk query SELECT dan INSERT
-    let fields = if let syn::Fields::Named(ref fields) = input.fields {
-        fields.named.iter().collect::<Vec<_>>()
-    } else {
-        panic!("PakemModel hanya bisa digunakan pada struct dengan named fields");
+    let fields = match &input.data {
+        syn::Data::Struct(s) => match &s.fields {
+            syn::Fields::Named(fields) => fields.named.iter().collect::<Vec<_>>(),
+            _ => {
+                return Err(syn::Error::new_spanned(
+                    &input.ident,
+                    "PakemModel hanya bisa digunakan pada struct dengan named fields",
+                ));
+            }
+        },
+        _ => {
+            return Err(syn::Error::new_spanned(
+                &input.ident,
+                "PakemModel hanya bisa digunakan pada struct",
+            ));
+        }
     };
+
+    // Ambil nama tabel dari atribut #[table("...")] atau #[pakem(table = "...", naming = "...", crate = "...")]
+    let mut explicit_table: Option<String> = None;
+    let mut snake_plural_naming = false;
+    let mut krate: syn::Path = syn::parse_quote!(::pakem);
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("table") {
+            let lit = attr.parse_args::<LitStr>()?;
+            let val = lit.value();
+            validate_sql_ident(&val, lit.span(), "tabel")?;
+            explicit_table = Some(val);
+        } else if attr.path().is_ident("pakem") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("table") {
+                    let value = meta.value()?;
+                    let s: LitStr = value.parse()?;
+                    let val = s.value();
+                    validate_sql_ident(&val, s.span(), "tabel")?;
+                    explicit_table = Some(val);
+                    Ok(())
+                } else if meta.path.is_ident("naming") {
+                    let value = meta.value()?;
+                    let s: LitStr = value.parse()?;
+                    match s.value().as_str() {
+                        "snake_plural" => snake_plural_naming = true,
+                        "legacy" => snake_plural_naming = false,
+                        other => {
+                            return Err(syn::Error::new(
+                                s.span(),
+                                format!(
+                                    "naming '{}' tidak dikenal; gunakan \"snake_plural\" atau \"legacy\"",
+                                    other
+                                ),
+                            ));
+                        }
+                    }
+                    Ok(())
+                } else if meta.path.is_ident("crate") {
+                    let value = meta.value()?;
+                    let s: LitStr = value.parse()?;
+                    krate = s.parse::<syn::Path>()?;
+                    Ok(())
+                } else {
+                    Err(meta.error(
+                        "atribut #[pakem(...)] tidak dikenal; gunakan: table = \"...\", naming = \"snake_plural\", atau crate = \"...\"",
+                    ))
+                }
+            })?;
+        }
+    }
+
+    let table_name = explicit_table.unwrap_or_else(|| {
+        if snake_plural_naming {
+            to_snake_plural(&name.to_string())
+        } else {
+            format!("{}s", name.to_string().to_lowercase())
+        }
+    });
 
     // Cari nama field primary key (default "id" jika tidak ada atribut #[primary_key])
     let primary_key_field = fields
         .iter()
         .find(|f| f.attrs.iter().any(|attr| attr.path().is_ident("primary_key")))
-        .and_then(|f| f.ident.as_ref().map(|i| {
-            let s = i.to_string();
-            s.strip_prefix("r#").unwrap_or(&s).to_string()
-        }))
+        .and_then(|f| {
+            f.ident.as_ref().map(|i| {
+                let s = i.to_string();
+                s.strip_prefix("r#").unwrap_or(&s).to_string()
+            })
+        })
         .unwrap_or_else(|| "id".to_string());
 
     let primary_key_ident = fields
@@ -153,23 +308,21 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
         .and_then(|f| f.ident.clone())
         .unwrap_or_else(|| syn::Ident::new("id", proc_macro2::Span::call_site()));
 
-    let field_metas: Vec<(String, syn::Ident, syn::Type)> = fields
-        .iter()
-        .map(|f| {
-            let ident = f.ident.as_ref().unwrap().clone();
-            let ty = f.ty.clone();
-            let col_name = f.attrs
-                .iter()
-                .find(|attr| attr.path().is_ident("column"))
-                .and_then(|attr| attr.parse_args::<LitStr>().ok())
-                .map(|lit| lit.value())
-                .unwrap_or_else(|| {
-                    let s = ident.to_string();
-                    s.strip_prefix("r#").unwrap_or(&s).to_string()
-                });
-            (col_name, ident, ty)
-        })
-        .collect();
+    let mut field_metas: Vec<(String, syn::Ident, syn::Type)> = Vec::with_capacity(fields.len());
+    for f in &fields {
+        let ident = f.ident.as_ref().unwrap().clone();
+        let ty = f.ty.clone();
+        let col_name = if let Some(attr) = f.attrs.iter().find(|attr| attr.path().is_ident("column")) {
+            let lit = attr.parse_args::<LitStr>()?;
+            let val = lit.value();
+            validate_sql_ident(&val, lit.span(), "kolom")?;
+            val
+        } else {
+            let s = ident.to_string();
+            s.strip_prefix("r#").unwrap_or(&s).to_string()
+        };
+        field_metas.push((col_name, ident, ty));
+    }
 
     let field_names: Vec<String> = field_metas.iter().map(|(c, _, _)| c.clone()).collect();
 
@@ -194,16 +347,7 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
         .iter()
         .map(|(n, _, ty)| {
             let lower = n.to_lowercase();
-            let ty_str = quote::quote!(#ty).to_string().replace(" ", "");
-            let is_int_or_bool = ty_str.contains("i64")
-                || ty_str.contains("i32")
-                || ty_str.contains("i16")
-                || ty_str.contains("i8")
-                || ty_str.contains("bool")
-                || ty_str.contains("u64")
-                || ty_str.contains("u32")
-                || ty_str.contains("u16")
-                || ty_str.contains("u8");
+            let is_int_or_bool = is_int_or_bool_type(ty);
 
             if lower == "information" {
                 format!("NULL as {}", n)
@@ -247,14 +391,31 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
 
     let insert_fields: Vec<String> = insert_metas.iter().map(|(col, _, _)| col.clone()).collect();
 
-    let insert_placeholders = vec!["?"; insert_fields.len()].join(", ");
+    let insert_placeholders_q = vec!["?"; insert_fields.len()].join(", ");
+    let insert_placeholders_pg = (1..=insert_fields.len())
+        .map(|i| format!("${}", i))
+        .collect::<Vec<_>>()
+        .join(", ");
     let insert_sql_fields = insert_fields.join(", ");
 
-    let update_set_clause = insert_fields
+    let update_set_q = insert_fields
         .iter()
         .map(|n| format!("{} = ?", n))
         .collect::<Vec<_>>()
         .join(", ");
+    let update_set_pg = insert_fields
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("{} = ${}", n, i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let update_set_mssql = insert_fields
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("{} = @p{}", n, i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let update_pk_pg_idx = insert_fields.len() + 1;
 
     // Bindings untuk INSERT & UPDATE
     let insert_bindings_pg: Vec<_> = insert_metas.iter().map(|(_, ident, _)| {
@@ -263,27 +424,150 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
 
     let insert_bindings_other = insert_bindings_pg.clone();
 
-    let update_bindings = insert_metas.iter().map(|(_, ident, _)| {
+    let update_bindings: Vec<_> = insert_metas.iter().map(|(_, ident, _)| {
         quote! { .bind(&self.#ident) }
-    });
+    }).collect();
 
-    let pk_clause = format!("{} = ?", primary_key_field);
     let has_deleted_at = field_names.iter().any(|n| n == "deleted_at")
         || input.attrs.iter().any(|a| a.path().is_ident("soft_deletes"));
     let soft_find = if has_deleted_at { " AND deleted_at IS NULL" } else { "" };
     let soft_all = if has_deleted_at { " WHERE deleted_at IS NULL" } else { "" };
 
+    // ── Compile-time SQL constants (zero runtime format! / prepare_sql) ───────
+    let sql_find_pg = format!(
+        "SELECT {} FROM {} WHERE {} = $1{}",
+        pg_select_fields, table_name, primary_key_field, soft_find
+    );
+    let sql_find_mysql = format!(
+        "SELECT {} FROM {} WHERE {} = ?{}",
+        mysql_select_fields, table_name, primary_key_field, soft_find
+    );
+    let sql_find_sqlite = format!(
+        "SELECT {} FROM {} WHERE {} = ?{}",
+        select_fields, table_name, primary_key_field, soft_find
+    );
+    let sql_find_mssql = format!(
+        "SELECT {} FROM {} WHERE {} = @p1{}",
+        select_fields, table_name, primary_key_field, soft_find
+    );
+
+    let sql_all_pg = format!(
+        "SELECT {} FROM {}{} ORDER BY {} DESC",
+        pg_select_fields, table_name, soft_all, primary_key_field
+    );
+    let sql_all_mysql = format!(
+        "SELECT {} FROM {}{} ORDER BY {} DESC",
+        mysql_select_fields, table_name, soft_all, primary_key_field
+    );
+    let sql_all_sqlite = format!(
+        "SELECT {} FROM {}{} ORDER BY {} DESC",
+        select_fields, table_name, soft_all, primary_key_field
+    );
+
+    let sql_insert_pg = format!(
+        "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
+        table_name, insert_sql_fields, insert_placeholders_pg, primary_key_field
+    );
+    let sql_insert_sqlite = format!(
+        "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
+        table_name, insert_sql_fields, insert_placeholders_q, primary_key_field
+    );
+    let sql_insert_mysql = format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        table_name, insert_sql_fields, insert_placeholders_q
+    );
+
+    let sql_update_pg = format!(
+        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = ${}",
+        table_name, update_set_pg, primary_key_field, update_pk_pg_idx
+    );
+    let sql_update_other = format!(
+        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = ?",
+        table_name, update_set_q, primary_key_field
+    );
+    let sql_update_mssql = format!(
+        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = @p{}",
+        table_name, update_set_mssql, primary_key_field, update_pk_pg_idx
+    );
+
+    let (sql_delete_pg, sql_delete_other, sql_delete_mssql) = if has_deleted_at {
+        (
+            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = $1", table_name, primary_key_field),
+            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = ?", table_name, primary_key_field),
+            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = @p1", table_name, primary_key_field),
+        )
+    } else {
+        (
+            format!("DELETE FROM {} WHERE {} = $1", table_name, primary_key_field),
+            format!("DELETE FROM {} WHERE {} = ?", table_name, primary_key_field),
+            format!("DELETE FROM {} WHERE {} = @p1", table_name, primary_key_field),
+        )
+    };
+
+    // ── Positional row decode (zero column-name hash lookups) ──────────────────
+    let positional_fields: Vec<_> = field_metas.iter().enumerate().map(|(idx, (_, ident, _))| {
+        quote! {
+            #ident: #krate::sqlx::Row::try_get(row, #idx)?
+        }
+    }).collect();
+    let positional_fields_pg = &positional_fields;
+    let positional_fields_mysql = &positional_fields;
+    let positional_fields = &positional_fields;
+    let update_bindings = &update_bindings;
+    let insert_bindings_pg = &insert_bindings_pg;
+    let insert_bindings_other = &insert_bindings_other;
+
+    // ── Typed Column<Self, T> constants ───────────────────────────────────────
+    let typed_col_consts = field_metas.iter().map(|(col_name, ident, ty)| {
+        let raw_ident = ident.to_string();
+        let clean = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident);
+        let upper = clean.to_ascii_uppercase();
+        let const_name = if matches!(upper.as_str(), "TABLE" | "COLUMNS" | "HAS_SOFT_DELETES") {
+            format!("COL_{}", upper)
+        } else {
+            upper
+        };
+        let const_ident = quote::format_ident!("{}", const_name);
+        quote! {
+            pub const #const_ident: #krate::database::typed::Column<Self, #ty> =
+                #krate::database::typed::Column::new(#col_name);
+        }
+    });
+
     let expanded = quote! {
+        #[automatically_derived]
         #[async_trait::async_trait]
-        impl ::pakem::database::model::Model for #name {
+        impl #krate::database::model::Model for #name {
             const TABLE: &'static str = #table_name;
             const HAS_SOFT_DELETES: bool = #has_deleted_at;
+            const COLUMNS: &'static [&'static str] = &[#(#field_names),*];
 
-            fn select_clause(kind: ::pakem::database::connection::DatabaseKind) -> &'static str {
+            fn select_clause(kind: #krate::database::connection::DatabaseKind) -> &'static str {
                 match kind {
-                    ::pakem::database::connection::DatabaseKind::Postgres => #pg_select_fields,
-                    ::pakem::database::connection::DatabaseKind::MySql => #mysql_select_fields,
+                    #krate::database::connection::DatabaseKind::Postgres => #pg_select_fields,
+                    #krate::database::connection::DatabaseKind::MySql => #mysql_select_fields,
                     _ => #select_fields,
+                }
+            }
+
+            #krate::__pakem_if_sqlite! {
+                #[inline]
+                fn from_sqlite_row(row: &#krate::sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+                    Ok(Self { #(#positional_fields),* })
+                }
+            }
+
+            #krate::__pakem_if_postgres! {
+                #[inline]
+                fn from_pg_row(row: &#krate::sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+                    Ok(Self { #(#positional_fields_pg),* })
+                }
+            }
+
+            #krate::__pakem_if_mysql! {
+                #[inline]
+                fn from_mysql_row(row: &#krate::sqlx::mysql::MySqlRow) -> Result<Self, sqlx::Error> {
+                    Ok(Self { #(#positional_fields_mysql),* })
                 }
             }
 
@@ -291,105 +575,340 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
                 self.#primary_key_ident as i64
             }
 
-            async fn find(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
-                let select_cols = Self::select_clause(pool.kind);
-                let sql = format!("SELECT {} FROM {} WHERE {}{}", select_cols, Self::TABLE, #pk_clause, #soft_find);
-                let sql = pool.prepare_sql(&sql);
-                sqlx::query_as::<_, Self>(&sql)
-                    .bind(id)
-                    .fetch_one(&pool.pool)
-                    .await
+            async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
+                match pool.kind {
+                    #krate::database::connection::DatabaseKind::Postgres => {
+                        #krate::__pakem_if_postgres! {
+                            if let Some(ref pg_pool) = pool.pg_pool {
+                                return #krate::sqlx::query(#sql_find_pg)
+                                    .bind(id)
+                                    .try_map(|row: #krate::sqlx::postgres::PgRow| {
+                                        Self::from_pg_row(&row)
+                                    })
+                                    .fetch_one(pg_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_find_pg)
+                            .bind(id)
+                            .fetch_one(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::Sqlite => {
+                        #krate::__pakem_if_sqlite! {
+                            if let Some(ref sqlite_pool) = pool.sqlite_pool {
+                                return #krate::sqlx::query(#sql_find_sqlite)
+                                    .bind(id)
+                                    .try_map(|row: #krate::sqlx::sqlite::SqliteRow| {
+                                        Self::from_sqlite_row(&row)
+                                    })
+                                    .fetch_one(sqlite_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_find_sqlite)
+                            .bind(id)
+                            .fetch_one(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::MySql => {
+                        #krate::__pakem_if_mysql! {
+                            if let Some(ref mysql_pool) = pool.mysql_pool {
+                                return #krate::sqlx::query(#sql_find_mysql)
+                                    .bind(id)
+                                    .try_map(|row: #krate::sqlx::mysql::MySqlRow| {
+                                        Self::from_mysql_row(&row)
+                                    })
+                                    .fetch_one(mysql_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_find_mysql)
+                            .bind(id)
+                            .fetch_one(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::Mssql => {
+                        #krate::sqlx::query_as::<_, Self>(#sql_find_mssql)
+                            .bind(id)
+                            .fetch_one(&pool.pool)
+                            .await
+                    }
+                }
             }
 
-            async fn all(pool: &::pakem::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
-                let select_cols = Self::select_clause(pool.kind);
-                let sql = format!("SELECT {} FROM {}{} ORDER BY {} DESC", select_cols, Self::TABLE, #soft_all, #primary_key_field);
-                let sql = pool.prepare_sql(&sql);
-                sqlx::query_as::<_, Self>(&sql)
-                    .fetch_all(&pool.pool)
-                    .await
+            async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
+                match pool.kind {
+                    #krate::database::connection::DatabaseKind::Postgres => {
+                        #krate::__pakem_if_postgres! {
+                            if let Some(ref pg_pool) = pool.pg_pool {
+                                return #krate::sqlx::query(#sql_all_pg)
+                                    .try_map(|row: #krate::sqlx::postgres::PgRow| {
+                                        Self::from_pg_row(&row)
+                                    })
+                                    .fetch_all(pg_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_all_pg)
+                            .fetch_all(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::Sqlite => {
+                        #krate::__pakem_if_sqlite! {
+                            if let Some(ref sqlite_pool) = pool.sqlite_pool {
+                                return #krate::sqlx::query(#sql_all_sqlite)
+                                    .try_map(|row: #krate::sqlx::sqlite::SqliteRow| {
+                                        Self::from_sqlite_row(&row)
+                                    })
+                                    .fetch_all(sqlite_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_all_sqlite)
+                            .fetch_all(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::MySql => {
+                        #krate::__pakem_if_mysql! {
+                            if let Some(ref mysql_pool) = pool.mysql_pool {
+                                return #krate::sqlx::query(#sql_all_mysql)
+                                    .try_map(|row: #krate::sqlx::mysql::MySqlRow| {
+                                        Self::from_mysql_row(&row)
+                                    })
+                                    .fetch_all(mysql_pool)
+                                    .await;
+                            }
+                        }
+                        #krate::sqlx::query_as::<_, Self>(#sql_all_mysql)
+                            .fetch_all(&pool.pool)
+                            .await
+                    }
+                    #krate::database::connection::DatabaseKind::Mssql => {
+                        #krate::sqlx::query_as::<_, Self>(#sql_all_sqlite)
+                            .fetch_all(&pool.pool)
+                            .await
+                    }
+                }
             }
 
             /// Simpan record ke database. Jika record memiliki ID > 0, lakukan UPDATE. Jika ID == 0, lakukan INSERT.
-            async fn save(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+            async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
                 if self.#primary_key_ident > 0 {
-                    let sql = format!(
-                        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {}",
-                        Self::TABLE,
-                        #update_set_clause,
-                        #pk_clause
-                    );
-                    let sql = pool.prepare_sql(&sql);
-                    sqlx::query(&sql)
-                        #(#update_bindings)*
-                        .bind(self.#primary_key_ident)
-                        .execute(&pool.pool)
-                        .await?;
-                    Ok(self.#primary_key_ident)
+                    match pool.kind {
+                        #krate::database::connection::DatabaseKind::Postgres => {
+                            #krate::__pakem_if_postgres! {
+                                if let Some(ref pg_pool) = pool.pg_pool {
+                                    #krate::sqlx::query(#sql_update_pg)
+                                        #(#update_bindings)*
+                                        .bind(self.#primary_key_ident)
+                                        .execute(pg_pool)
+                                        .await?;
+                                    return Ok(self.#primary_key_ident);
+                                }
+                            }
+                            #krate::sqlx::query(#sql_update_pg)
+                                #(#update_bindings)*
+                                .bind(self.#primary_key_ident)
+                                .execute(&pool.pool)
+                                .await?;
+                            Ok(self.#primary_key_ident)
+                        }
+                        #krate::database::connection::DatabaseKind::Sqlite => {
+                            #krate::__pakem_if_sqlite! {
+                                if let Some(ref sqlite_pool) = pool.sqlite_pool {
+                                    #krate::sqlx::query(#sql_update_other)
+                                        #(#update_bindings)*
+                                        .bind(self.#primary_key_ident)
+                                        .execute(sqlite_pool)
+                                        .await?;
+                                    return Ok(self.#primary_key_ident);
+                                }
+                            }
+                            #krate::sqlx::query(#sql_update_other)
+                                #(#update_bindings)*
+                                .bind(self.#primary_key_ident)
+                                .execute(&pool.pool)
+                                .await?;
+                            Ok(self.#primary_key_ident)
+                        }
+                        #krate::database::connection::DatabaseKind::MySql => {
+                            #krate::__pakem_if_mysql! {
+                                if let Some(ref mysql_pool) = pool.mysql_pool {
+                                    #krate::sqlx::query(#sql_update_other)
+                                        #(#update_bindings)*
+                                        .bind(self.#primary_key_ident)
+                                        .execute(mysql_pool)
+                                        .await?;
+                                    return Ok(self.#primary_key_ident);
+                                }
+                            }
+                            #krate::sqlx::query(#sql_update_other)
+                                #(#update_bindings)*
+                                .bind(self.#primary_key_ident)
+                                .execute(&pool.pool)
+                                .await?;
+                            Ok(self.#primary_key_ident)
+                        }
+                        #krate::database::connection::DatabaseKind::Mssql => {
+                            #krate::sqlx::query(#sql_update_mssql)
+                                #(#update_bindings)*
+                                .bind(self.#primary_key_ident)
+                                .execute(&pool.pool)
+                                .await?;
+                            Ok(self.#primary_key_ident)
+                        }
+                    }
                 } else {
-                    let is_pg = pool.kind == ::pakem::database::connection::DatabaseKind::Postgres;
-                    if is_pg {
-                        let sql = format!(
-                            "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
-                            Self::TABLE,
-                            #insert_sql_fields,
-                            #insert_placeholders,
-                            #primary_key_field
-                        );
-                        let sql = pool.prepare_sql(&sql);
-                        let row: (i64,) = sqlx::query_as(&sql)
-                            #(#insert_bindings_pg)*
-                            .fetch_one(&pool.pool)
-                            .await?;
-                        Ok(row.0)
-                    } else {
-                        let sql = format!(
-                            "INSERT INTO {} ({}) VALUES ({})",
-                            Self::TABLE,
-                            #insert_sql_fields,
-                            #insert_placeholders
-                        );
-                        let sql = pool.prepare_sql(&sql);
-                        let result = sqlx::query(&sql)
-                            #(#insert_bindings_other)*
-                            .execute(&pool.pool)
-                            .await?;
-                        let inserted_id = result.last_insert_id().unwrap_or(0);
-                        if inserted_id > 0 {
-                            Ok(inserted_id)
-                        } else {
-                            let sql_max = format!("SELECT COALESCE(MAX({}), 0) FROM {}", #primary_key_field, Self::TABLE);
-                            let row: (i64,) = sqlx::query_as(&sql_max).fetch_one(&pool.pool).await.unwrap_or((0,));
+                    match pool.kind {
+                        #krate::database::connection::DatabaseKind::Postgres => {
+                            #krate::__pakem_if_postgres! {
+                                if let Some(ref pg_pool) = pool.pg_pool {
+                                    let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
+                                        #(#insert_bindings_pg)*
+                                        .fetch_one(pg_pool)
+                                        .await?;
+                                    return Ok(row.0);
+                                }
+                            }
+                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
+                                #(#insert_bindings_pg)*
+                                .fetch_one(&pool.pool)
+                                .await?;
                             Ok(row.0)
+                        }
+                        #krate::database::connection::DatabaseKind::Sqlite => {
+                            #krate::__pakem_if_sqlite! {
+                                if let Some(ref sqlite_pool) = pool.sqlite_pool {
+                                    let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
+                                        #(#insert_bindings_other)*
+                                        .fetch_one(sqlite_pool)
+                                        .await?;
+                                    return Ok(row.0);
+                                }
+                            }
+                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
+                                #(#insert_bindings_other)*
+                                .fetch_one(&pool.pool)
+                                .await?;
+                            Ok(row.0)
+                        }
+                        #krate::database::connection::DatabaseKind::MySql => {
+                            #krate::__pakem_if_mysql! {
+                                if let Some(ref mysql_pool) = pool.mysql_pool {
+                                    let res = #krate::sqlx::query(#sql_insert_mysql)
+                                        #(#insert_bindings_other)*
+                                        .execute(mysql_pool)
+                                        .await?;
+                                    return Ok(res.last_insert_id() as i64);
+                                }
+                            }
+                            let mut conn = pool.pool.acquire().await?;
+                            let result = #krate::sqlx::query(#sql_insert_mysql)
+                                #(#insert_bindings_other)*
+                                .execute(&mut *conn)
+                                .await?;
+                            if let Some(inserted_id) = result.last_insert_id() {
+                                Ok(inserted_id)
+                            } else {
+                                let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
+                                    .fetch_one(&mut *conn)
+                                    .await?;
+                                Ok(row.0)
+                            }
+                        }
+                        #krate::database::connection::DatabaseKind::Mssql => {
+                            let mut conn = pool.pool.acquire().await?;
+                            let result = #krate::sqlx::query(#sql_insert_mysql)
+                                #(#insert_bindings_other)*
+                                .execute(&mut *conn)
+                                .await?;
+                            if let Some(inserted_id) = result.last_insert_id() {
+                                Ok(inserted_id)
+                            } else {
+                                let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
+                                    .fetch_one(&mut *conn)
+                                    .await?;
+                                Ok(row.0)
+                            }
                         }
                     }
                 }
             }
 
-            async fn delete(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
-                let sql = if #has_deleted_at {
-                    format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {}", Self::TABLE, #pk_clause)
-                } else {
-                    format!("DELETE FROM {} WHERE {}", Self::TABLE, #pk_clause)
-                };
-                let sql = pool.prepare_sql(&sql);
-                let res = sqlx::query(&sql)
-                    .bind(id)
-                    .execute(&pool.pool)
-                    .await?;
-                Ok(res.rows_affected() > 0)
+            async fn delete(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+                match pool.kind {
+                    #krate::database::connection::DatabaseKind::Postgres => {
+                        #krate::__pakem_if_postgres! {
+                            if let Some(ref pg_pool) = pool.pg_pool {
+                                let res = #krate::sqlx::query(#sql_delete_pg)
+                                    .bind(id)
+                                    .execute(pg_pool)
+                                    .await?;
+                                return Ok(res.rows_affected() > 0);
+                            }
+                        }
+                        let res = #krate::sqlx::query(#sql_delete_pg)
+                            .bind(id)
+                            .execute(&pool.pool)
+                            .await?;
+                        Ok(res.rows_affected() > 0)
+                    }
+                    #krate::database::connection::DatabaseKind::Sqlite => {
+                        #krate::__pakem_if_sqlite! {
+                            if let Some(ref sqlite_pool) = pool.sqlite_pool {
+                                let res = #krate::sqlx::query(#sql_delete_other)
+                                    .bind(id)
+                                    .execute(sqlite_pool)
+                                    .await?;
+                                return Ok(res.rows_affected() > 0);
+                            }
+                        }
+                        let res = #krate::sqlx::query(#sql_delete_other)
+                            .bind(id)
+                            .execute(&pool.pool)
+                            .await?;
+                        Ok(res.rows_affected() > 0)
+                    }
+                    #krate::database::connection::DatabaseKind::MySql => {
+                        #krate::__pakem_if_mysql! {
+                            if let Some(ref mysql_pool) = pool.mysql_pool {
+                                let res = #krate::sqlx::query(#sql_delete_other)
+                                    .bind(id)
+                                    .execute(mysql_pool)
+                                    .await?;
+                                return Ok(res.rows_affected() > 0);
+                            }
+                        }
+                        let res = #krate::sqlx::query(#sql_delete_other)
+                            .bind(id)
+                            .execute(&pool.pool)
+                            .await?;
+                        Ok(res.rows_affected() > 0)
+                    }
+                    #krate::database::connection::DatabaseKind::Mssql => {
+                        let res = #krate::sqlx::query(#sql_delete_mssql)
+                            .bind(id)
+                            .execute(&pool.pool)
+                            .await?;
+                        Ok(res.rows_affected() > 0)
+                    }
+                }
             }
         }
 
+        #[allow(dead_code, non_upper_case_globals)]
         impl #name {
+            #(#typed_col_consts)*
+
             /// Ambil semua record aktif (Laravel: Model::all())
-            pub async fn all(pool: &::pakem::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::all(pool).await
+            pub async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
+                <Self as #krate::database::model::Model>::all(pool).await
             }
 
             /// Ambil satu record berdasarkan ID. Mengembalikan `Ok(Some(item))` jika ada, `Ok(None)` jika tidak ada (Laravel: Model::find(id)).
-            pub async fn find(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<Option<Self>, sqlx::Error> {
-                match <Self as ::pakem::database::model::Model>::find(pool, id).await {
+            pub async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Option<Self>, sqlx::Error> {
+                match <Self as #krate::database::model::Model>::find(pool, id).await {
                     Ok(item) => Ok(Some(item)),
                     Err(sqlx::Error::RowNotFound) => Ok(None),
                     Err(e) => Err(e),
@@ -397,138 +916,143 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
             }
 
             /// Ambil satu record atau error jika tidak ada (Laravel: Model::findOrFail(id))
-            pub async fn find_or_fail(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::find(pool, id).await
+            pub async fn find_or_fail(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
+                <Self as #krate::database::model::Model>::find(pool, id).await
             }
 
             /// Hapus record berdasarkan primary key (Laravel: Model::destroy(id))
-            pub async fn destroy(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::delete(pool, id).await
+            pub async fn destroy(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::delete(pool, id).await
             }
 
             /// Mulai QueryBuilder dinamis (Laravel: Model::query())
-            pub fn query<'a>(pool: &'a ::pakem::database::connection::DatabasePool) -> ::pakem::database::orm::QueryBuilder<'a, Self> {
-                <Self as ::pakem::database::model::Model>::query(pool)
+            pub fn query<'a>(pool: &'a #krate::database::connection::DatabasePool) -> #krate::database::orm::QueryBuilder<'a, Self> {
+                <Self as #krate::database::model::Model>::query(pool)
+            }
+
+            /// Mulai NativeQueryBuilder (SqlitePool/PgPool/MySqlPool + positional decode, tanpa sqlx::Any)
+            pub fn native<'a>(pool: &'a #krate::database::connection::DatabasePool) -> #krate::database::native::NativeQueryBuilder<'a, Self> {
+                <Self as #krate::database::model::Model>::native(pool)
             }
 
             /// Query dengan kondisi WHERE column = value (Laravel: Model::where('col', 'val'))
-            pub fn where_eq<'a, V>(pool: &'a ::pakem::database::connection::DatabasePool, column: &'a str, value: V) -> ::pakem::database::orm::QueryBuilder<'a, Self>
+            pub fn where_eq<'a, V>(pool: &'a #krate::database::connection::DatabasePool, column: &'a str, value: V) -> #krate::database::orm::QueryBuilder<'a, Self>
             where
                 V: 'a + Send + sqlx::Encode<'a, sqlx::Any> + sqlx::Type<sqlx::Any>,
             {
-                <Self as ::pakem::database::model::Model>::where_eq(pool, column, value)
+                <Self as #krate::database::model::Model>::where_eq(pool, column, value)
             }
 
             /// Shortcut untuk ORDER BY created_at DESC (Laravel: Model::latest())
-            pub fn latest<'a>(pool: &'a ::pakem::database::connection::DatabasePool) -> ::pakem::database::orm::QueryBuilder<'a, Self> {
-                <Self as ::pakem::database::model::Model>::latest(pool)
+            pub fn latest<'a>(pool: &'a #krate::database::connection::DatabasePool) -> #krate::database::orm::QueryBuilder<'a, Self> {
+                <Self as #krate::database::model::Model>::latest(pool)
             }
 
             /// Shortcut WHERE EXISTS relasi (Laravel: Model::whereHas)
             pub fn where_has<'a>(
-                pool: &'a ::pakem::database::connection::DatabasePool,
+                pool: &'a #krate::database::connection::DatabasePool,
                 relation_table: &'a str,
                 foreign_key: &'a str,
                 local_key: &'a str,
-            ) -> ::pakem::database::orm::QueryBuilder<'a, Self> {
-                <Self as ::pakem::database::model::Model>::where_has(pool, relation_table, foreign_key, local_key)
+            ) -> #krate::database::orm::QueryBuilder<'a, Self> {
+                <Self as #krate::database::model::Model>::where_has(pool, relation_table, foreign_key, local_key)
             }
 
             /// Shortcut WHERE NOT EXISTS relasi (Laravel: Model::whereDoesntHave)
             pub fn where_doesnt_have<'a>(
-                pool: &'a ::pakem::database::connection::DatabasePool,
+                pool: &'a #krate::database::connection::DatabasePool,
                 relation_table: &'a str,
                 foreign_key: &'a str,
                 local_key: &'a str,
-            ) -> ::pakem::database::orm::QueryBuilder<'a, Self> {
-                <Self as ::pakem::database::model::Model>::where_doesnt_have(pool, relation_table, foreign_key, local_key)
+            ) -> #krate::database::orm::QueryBuilder<'a, Self> {
+                <Self as #krate::database::model::Model>::where_doesnt_have(pool, relation_table, foreign_key, local_key)
             }
 
             /// Paginasi data langsung dari model (Laravel: Model::paginate(15))
             pub async fn paginate(
-                pool: &::pakem::database::connection::DatabasePool,
+                pool: &#krate::database::connection::DatabasePool,
                 page: usize,
                 per_page: usize,
-            ) -> Result<::pakem::database::orm::LengthAwarePaginator<Self>, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::paginate(pool, page, per_page).await
+            ) -> Result<#krate::database::orm::LengthAwarePaginator<Self>, sqlx::Error> {
+                <Self as #krate::database::model::Model>::paginate(pool, page, per_page).await
             }
 
             /// Hitung total record aktif (Laravel: Model::count())
-            pub async fn count(pool: &::pakem::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::count(pool).await
+            pub async fn count(pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+                <Self as #krate::database::model::Model>::count(pool).await
             }
 
             /// Simpan perubahan pada instance record ini ke database (Laravel: $model->save())
-            pub async fn save(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::save(self, pool).await
+            pub async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+                <Self as #krate::database::model::Model>::save(self, pool).await
             }
 
             /// Soft delete instance record ini (Laravel: $model->delete())
-            pub async fn delete(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::delete(pool, self.#primary_key_ident).await
+            pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident).await
             }
 
             /// Soft delete instance record ini (Laravel: $model->soft_delete())
-            pub async fn soft_delete(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::delete(pool, self.#primary_key_ident).await
+            pub async fn soft_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident).await
             }
 
             /// Pulihkan instance record ini dari soft delete (Laravel: $model->restore())
-            pub async fn restore(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::restore(pool, self.#primary_key_ident).await
+            pub async fn restore(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::restore(pool, self.#primary_key_ident).await
             }
 
             /// Hapus permanen instance record ini dari database (Laravel: $model->forceDelete())
-            pub async fn force_delete(&self, pool: &::pakem::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::force_delete(pool, self.#primary_key_ident).await
+            pub async fn force_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::force_delete(pool, self.#primary_key_ident).await
             }
 
             /// Pulihkan record berdasarkan ID (Laravel: Model::restore(id))
-            pub async fn restore_by_id(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::restore(pool, id).await
+            pub async fn restore_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::restore(pool, id).await
             }
 
             /// Hapus permanen record berdasarkan ID (Laravel: Model::forceDelete(id))
-            pub async fn force_delete_by_id(pool: &::pakem::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
-                <Self as ::pakem::database::model::Model>::force_delete(pool, id).await
+            pub async fn force_delete_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+                <Self as #krate::database::model::Model>::force_delete(pool, id).await
             }
 
             /// Relasi Has Many (Laravel: $this->hasMany(Post::class, 'user_id'))
-            pub async fn has_many<R>(&self, pool: &::pakem::database::connection::DatabasePool, foreign_key: &str) -> Result<Vec<R>, sqlx::Error>
+            pub async fn has_many<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<Vec<R>, sqlx::Error>
             where
-                R: ::pakem::database::model::Model,
+                R: #krate::database::model::Model,
             {
-                <Self as ::pakem::database::model::Model>::has_many::<R>(pool, foreign_key, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::has_many::<R>(pool, foreign_key, self.#primary_key_ident).await
             }
 
             /// Relasi Has One (Laravel: $this->hasOne(Profile::class, 'user_id'))
-            pub async fn has_one<R>(&self, pool: &::pakem::database::connection::DatabasePool, foreign_key: &str) -> Result<R, sqlx::Error>
+            pub async fn has_one<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<R, sqlx::Error>
             where
-                R: ::pakem::database::model::Model,
+                R: #krate::database::model::Model,
             {
-                <Self as ::pakem::database::model::Model>::has_one::<R>(pool, foreign_key, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::has_one::<R>(pool, foreign_key, self.#primary_key_ident).await
             }
 
             /// Relasi Belongs To (Laravel: $this->belongsTo(User::class, 'user_id'))
-            pub async fn belongs_to<R>(&self, pool: &::pakem::database::connection::DatabasePool, foreign_key_id: i64) -> Result<R, sqlx::Error>
+            pub async fn belongs_to<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key_id: i64) -> Result<R, sqlx::Error>
             where
-                R: ::pakem::database::model::Model,
+                R: #krate::database::model::Model,
             {
-                <Self as ::pakem::database::model::Model>::belongs_to::<R>(pool, foreign_key_id).await
+                <Self as #krate::database::model::Model>::belongs_to::<R>(pool, foreign_key_id).await
             }
 
             /// Relasi Belongs To Many (Laravel: $this->belongsToMany(Tag::class, 'post_tag', 'post_id', 'tag_id'))
             pub async fn belongs_to_many<R>(
                 &self,
-                pool: &::pakem::database::connection::DatabasePool,
+                pool: &#krate::database::connection::DatabasePool,
                 pivot_table: &str,
                 foreign_key: &str,
                 related_key: &str,
             ) -> Result<Vec<R>, sqlx::Error>
             where
-                R: ::pakem::database::model::Model,
+                R: #krate::database::model::Model,
             {
-                <Self as ::pakem::database::model::Model>::belongs_to_many::<R>(
+                <Self as #krate::database::model::Model>::belongs_to_many::<R>(
                     pool,
                     pivot_table,
                     foreign_key,
@@ -539,5 +1063,127 @@ pub fn pakem_model_derive(input: TokenStream) -> TokenStream {
         }
     };
 
-    TokenStream::from(expanded)
+    Ok(expanded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rejects_enum_with_spanned_error() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            enum NotAStruct { A, B }
+        };
+        let err = expand_pakem_model(&input).unwrap_err();
+        assert!(err.to_string().contains("struct"));
+    }
+
+    #[test]
+    fn test_rejects_tuple_struct_with_spanned_error() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            struct TupleStruct(i64, String);
+        };
+        let err = expand_pakem_model(&input).unwrap_err();
+        assert!(err.to_string().contains("named fields"));
+    }
+
+    #[test]
+    fn test_rejects_unknown_pakem_attribute() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[pakem(tabel = "users")]
+            struct User { id: i64 }
+        };
+        let err = expand_pakem_model(&input).unwrap_err();
+        assert!(err.to_string().contains("tidak dikenal"));
+    }
+
+    #[test]
+    fn test_rejects_invalid_table_name() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[table("users; DROP TABLE users")]
+            struct User { id: i64 }
+        };
+        let err = expand_pakem_model(&input).unwrap_err();
+        assert!(err.to_string().contains("tidak valid"));
+    }
+
+    #[test]
+    fn test_rejects_invalid_column_attribute() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            struct User {
+                id: i64,
+                #[column(123)]
+                name: String,
+            }
+        };
+        assert!(expand_pakem_model(&input).is_err());
+    }
+
+    #[test]
+    fn test_legacy_vs_snake_plural_naming() {
+        let legacy: syn::DeriveInput = syn::parse_quote! {
+            struct BlogPost { id: i64 }
+        };
+        let legacy_ts = expand_pakem_model(&legacy).unwrap().to_string();
+        assert!(legacy_ts.contains("\"blogposts\""));
+
+        let snake: syn::DeriveInput = syn::parse_quote! {
+            #[pakem(naming = "snake_plural")]
+            struct BlogPost { id: i64 }
+        };
+        let snake_ts = expand_pakem_model(&snake).unwrap().to_string();
+        assert!(snake_ts.contains("\"blog_posts\""));
+    }
+
+    #[test]
+    fn test_is_int_or_bool_type_ast() {
+        let ty_i64: syn::Type = syn::parse_quote!(i64);
+        let ty_opt_bool: syn::Type = syn::parse_quote!(Option<bool>);
+        let ty_string: syn::Type = syn::parse_quote!(String);
+        assert!(is_int_or_bool_type(&ty_i64));
+        assert!(is_int_or_bool_type(&ty_opt_bool));
+        assert!(!is_int_or_bool_type(&ty_string));
+    }
+
+    #[test]
+    fn test_pakem_form_rejects_unknown_rule() {
+        let item: syn::ItemStruct = syn::parse_quote! {
+            struct BadForm {
+                #[rule("required|bogus_rule")]
+                name: String,
+            }
+        };
+        let err = expand_pakem_form(item).unwrap_err();
+        assert!(err.to_string().contains("tidak dikenal"));
+    }
+
+    #[test]
+    fn test_p1_emits_typed_columns_and_zero_runtime_format_sql() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[table("users")]
+            struct User {
+                id: i64,
+                email: String,
+            }
+        };
+        let ts = expand_pakem_model(&input).unwrap().to_string();
+        assert!(ts.contains("pub const ID : :: pakem :: database :: typed :: Column < Self , i64 >"));
+        assert!(ts.contains("pub const EMAIL : :: pakem :: database :: typed :: Column < Self , String >"));
+        assert!(!ts.contains("format !"), "Generated model code must not use runtime format!");
+    }
+
+    #[test]
+    fn test_p5_custom_crate_attribute() {
+        let input: syn::DeriveInput = syn::parse_quote! {
+            #[pakem(table = "users", crate = "::my_orm")]
+            struct User {
+                id: i64,
+                email: String,
+            }
+        };
+        let ts = expand_pakem_model(&input).unwrap().to_string();
+        assert!(ts.contains("impl :: my_orm :: database :: model :: Model for User"));
+        assert!(ts.contains("pub const EMAIL : :: my_orm :: database :: typed :: Column < Self , String >"));
+    }
 }
