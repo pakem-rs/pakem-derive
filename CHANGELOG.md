@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.1.1] - 2026-12-04
+
+### ⚡ Dukungan `i32` Primary Key & `pg-fast` (`tokio-postgres`) Row Decode
+- **Primary Key Cast `as i64`**: Memastikan `save()`, `delete()`, `soft_delete()`, `restore()`, `force_delete()`, `has_many()`, `has_one()`, dan `belongs_to_many()` mengonversi `#primary_key_ident as i64` sehingga `PakemModel` mendukung kolom `SERIAL`/`INT4` (`i32`) di PostgreSQL tanpa error tipe.
+- **`Model::from_tokio_pg_row()`**: Menambahkan generasi *positional decode* `#[inline]` untuk `tokio_postgres::Row` di balik makro `__pakem_if_pg_fast!`.
+
+---
+
 ## [1.1.0] - 2026-12-01
 
 ### ⚡ Compile-Time SQL, Typed Columns & Native Execution (`pakem-orm` Ready)

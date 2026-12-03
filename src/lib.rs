@@ -510,6 +510,11 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             #ident: #krate::sqlx::Row::try_get(row, #idx)?
         }
     }).collect();
+    let positional_fields_tokio_pg: Vec<_> = field_metas.iter().enumerate().map(|(idx, (_, ident, _))| {
+        quote! {
+            #ident: row.try_get(#idx)?
+        }
+    }).collect();
     let positional_fields_pg = &positional_fields;
     let positional_fields_mysql = &positional_fields;
     let positional_fields = &positional_fields;
@@ -561,6 +566,13 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 #[inline]
                 fn from_pg_row(row: &#krate::sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
                     Ok(Self { #(#positional_fields_pg),* })
+                }
+            }
+
+            #krate::__pakem_if_pg_fast! {
+                #[inline]
+                fn from_tokio_pg_row(row: &#krate::tokio_postgres::Row) -> Result<Self, #krate::tokio_postgres::Error> {
+                    Ok(Self { #(#positional_fields_tokio_pg),* })
                 }
             }
 
@@ -704,7 +716,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                         .bind(self.#primary_key_ident)
                                         .execute(pg_pool)
                                         .await?;
-                                    return Ok(self.#primary_key_ident);
+                                    return Ok(self.#primary_key_ident as i64);
                                 }
                             }
                             #krate::sqlx::query(#sql_update_pg)
@@ -712,7 +724,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 .bind(self.#primary_key_ident)
                                 .execute(&pool.pool)
                                 .await?;
-                            Ok(self.#primary_key_ident)
+                            Ok(self.#primary_key_ident as i64)
                         }
                         #krate::database::connection::DatabaseKind::Sqlite => {
                             #krate::__pakem_if_sqlite! {
@@ -722,7 +734,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                         .bind(self.#primary_key_ident)
                                         .execute(sqlite_pool)
                                         .await?;
-                                    return Ok(self.#primary_key_ident);
+                                    return Ok(self.#primary_key_ident as i64);
                                 }
                             }
                             #krate::sqlx::query(#sql_update_other)
@@ -730,7 +742,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 .bind(self.#primary_key_ident)
                                 .execute(&pool.pool)
                                 .await?;
-                            Ok(self.#primary_key_ident)
+                            Ok(self.#primary_key_ident as i64)
                         }
                         #krate::database::connection::DatabaseKind::MySql => {
                             #krate::__pakem_if_mysql! {
@@ -740,7 +752,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                         .bind(self.#primary_key_ident)
                                         .execute(mysql_pool)
                                         .await?;
-                                    return Ok(self.#primary_key_ident);
+                                    return Ok(self.#primary_key_ident as i64);
                                 }
                             }
                             #krate::sqlx::query(#sql_update_other)
@@ -748,7 +760,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 .bind(self.#primary_key_ident)
                                 .execute(&pool.pool)
                                 .await?;
-                            Ok(self.#primary_key_ident)
+                            Ok(self.#primary_key_ident as i64)
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
                             #krate::sqlx::query(#sql_update_mssql)
@@ -756,7 +768,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 .bind(self.#primary_key_ident)
                                 .execute(&pool.pool)
                                 .await?;
-                            Ok(self.#primary_key_ident)
+                            Ok(self.#primary_key_ident as i64)
                         }
                     }
                 } else {
@@ -989,22 +1001,22 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
             /// Soft delete instance record ini (Laravel: $model->delete())
             pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Soft delete instance record ini (Laravel: $model->soft_delete())
             pub async fn soft_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Pulihkan instance record ini dari soft delete (Laravel: $model->restore())
             pub async fn restore(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as #krate::database::model::Model>::restore(pool, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::restore(pool, self.#primary_key_ident as i64).await
             }
 
             /// Hapus permanen instance record ini dari database (Laravel: $model->forceDelete())
             pub async fn force_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
-                <Self as #krate::database::model::Model>::force_delete(pool, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::force_delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Pulihkan record berdasarkan ID (Laravel: Model::restore(id))
@@ -1022,7 +1034,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             where
                 R: #krate::database::model::Model,
             {
-                <Self as #krate::database::model::Model>::has_many::<R>(pool, foreign_key, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::has_many::<R>(pool, foreign_key, self.#primary_key_ident as i64).await
             }
 
             /// Relasi Has One (Laravel: $this->hasOne(Profile::class, 'user_id'))
@@ -1030,7 +1042,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             where
                 R: #krate::database::model::Model,
             {
-                <Self as #krate::database::model::Model>::has_one::<R>(pool, foreign_key, self.#primary_key_ident).await
+                <Self as #krate::database::model::Model>::has_one::<R>(pool, foreign_key, self.#primary_key_ident as i64).await
             }
 
             /// Relasi Belongs To (Laravel: $this->belongsTo(User::class, 'user_id'))
@@ -1057,7 +1069,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                     pivot_table,
                     foreign_key,
                     related_key,
-                    self.#primary_key_ident,
+                    self.#primary_key_ident as i64,
                 ).await
             }
         }
