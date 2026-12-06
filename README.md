@@ -36,7 +36,7 @@ Tambahkan dependensi ke berkas `Cargo.toml` Anda:
 
 ```toml
 [dependencies]
-pakem-derive = "1.0.5"
+pakem-derive = "1.1.1"
 ```
 
 _(Catatan: Jika Anda menggunakan `pakem` atau `pakem-framework`, makro ini sudah diekspor ulang secara otomatis melalui `pakem::prelude::_`)\*.
