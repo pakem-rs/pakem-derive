@@ -1130,6 +1130,13 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 ).await
             }
         }
+
+        #[automatically_derived]
+        impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::any::AnyRow> for #name {
+            fn from_row(row: &'r #krate::sqlx::any::AnyRow) -> ::std::result::Result<Self, #krate::sqlx::Error> {
+                <Self as #krate::database::model::Model>::from_any_row(row)
+            }
+        }
     };
 
     Ok(expanded)

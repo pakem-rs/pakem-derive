@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.1.3] - 2026-12-07
+
+### ✨ `#[derive(PakemModel)]` Kini Meng-generate `FromRow<'r, AnyRow>`
+- **Auto-implement `sqlx::FromRow<'r, sqlx::any::AnyRow>`**: `#[derive(PakemModel)]` kini menghasilkan `impl<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> for Model` yang memanggil `Self::from_any_row(row)` (decoder lenient `pakem_orm::database::row_decoder::*`).
+- Model cukup memakai `#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]` tanpa perlu `FromRow` bawaan `sqlx` lagi, sehingga query `sqlx::query_as::<sqlx::Any, Model>` maupun `Model::query(...)` otomatis memakai decoder toleran (`NULL` fallback, `BLOB`→`String`, numerik→`String`).
+
+---
+
 ## [1.1.2] - 2026-12-07
 
 ### ✨ Lenient `AnyRow` Decoder (`Model::from_any_row`)
