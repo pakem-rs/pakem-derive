@@ -518,6 +518,50 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let positional_fields_pg = &positional_fields;
     let positional_fields_mysql = &positional_fields;
     let positional_fields = &positional_fields;
+
+    // ── Lenient AnyRow decode (MySQL TEXT/BLOB, BIGINT UNSIGNED, TIMESTAMP, TINYINT) ──
+    let lenient_any_fields: Vec<_> = field_metas
+        .iter()
+        .map(|(col_name, ident, ty)| {
+            let ty_str = quote!(#ty).to_string().replace(' ', "");
+            match ty_str.as_str() {
+                "String" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_string_lenient(row, #col_name)?
+                },
+                "Option<String>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_string_lenient(row, #col_name)?
+                },
+                "i64" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_i64_lenient(row, #col_name)?
+                },
+                "Option<i64>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_i64_lenient(row, #col_name)?
+                },
+                "i32" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_i32_lenient(row, #col_name)?
+                },
+                "Option<i32>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_i32_lenient(row, #col_name)?
+                },
+                "bool" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_bool_lenient(row, #col_name)?
+                },
+                "Option<bool>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_bool_lenient(row, #col_name)?
+                },
+                "f64" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_f64_lenient(row, #col_name)?
+                },
+                "Option<f64>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_f64_lenient(row, #col_name)?
+                },
+                _ => quote! {
+                    #ident: #krate::sqlx::Row::try_get(row, #col_name)?
+                },
+            }
+        })
+        .collect();
+    let lenient_any_fields = &lenient_any_fields;
     let update_bindings = &update_bindings;
     let insert_bindings_pg = &insert_bindings_pg;
     let insert_bindings_other = &insert_bindings_other;
@@ -583,6 +627,11 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 }
             }
 
+            #[inline]
+            fn from_any_row(row: &#krate::sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+                Ok(Self { #(#lenient_any_fields),* })
+            }
+
             fn primary_key(&self) -> i64 {
                 self.#primary_key_ident as i64
             }
@@ -601,8 +650,9 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_find_pg)
+                        #krate::sqlx::query(#sql_find_pg)
                             .bind(id)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_one(&pool.pool)
                             .await
                     }
@@ -618,8 +668,9 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_find_sqlite)
+                        #krate::sqlx::query(#sql_find_sqlite)
                             .bind(id)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_one(&pool.pool)
                             .await
                     }
@@ -635,14 +686,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_find_mysql)
+                        #krate::sqlx::query(#sql_find_mysql)
                             .bind(id)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_one(&pool.pool)
                             .await
                     }
                     #krate::database::connection::DatabaseKind::Mssql => {
-                        #krate::sqlx::query_as::<_, Self>(#sql_find_mssql)
+                        #krate::sqlx::query(#sql_find_mssql)
                             .bind(id)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_one(&pool.pool)
                             .await
                     }
@@ -662,7 +715,8 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_all_pg)
+                        #krate::sqlx::query(#sql_all_pg)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_all(&pool.pool)
                             .await
                     }
@@ -677,7 +731,8 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_all_sqlite)
+                        #krate::sqlx::query(#sql_all_sqlite)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_all(&pool.pool)
                             .await
                     }
@@ -692,12 +747,14 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query_as::<_, Self>(#sql_all_mysql)
+                        #krate::sqlx::query(#sql_all_mysql)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_all(&pool.pool)
                             .await
                     }
                     #krate::database::connection::DatabaseKind::Mssql => {
-                        #krate::sqlx::query_as::<_, Self>(#sql_all_sqlite)
+                        #krate::sqlx::query(#sql_all_sqlite)
+                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
                             .fetch_all(&pool.pool)
                             .await
                     }

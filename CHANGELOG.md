@@ -6,6 +6,15 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.1.2] - 2026-12-07
+
+### ✨ Lenient `AnyRow` Decoder (`Model::from_any_row`)
+- **Generasi `Model::from_any_row()`**: `#[derive(PakemModel)]` kini menghasilkan `fn from_any_row(row: &sqlx::any::AnyRow)` menggunakan `database::row_decoder::*` untuk field `String`, `Option<String>`, `i64`, `Option<i64>`, `i32`, `Option<i32>`, `bool`, `Option<bool>`, `f64`, dan `Option<f64>`, serta mempertahankan dukungan raw identifier (`r#type` → `"type"`).
+- **Backward Compatibility**: Tidak men-generate `impl FromRow<'r, AnyRow>` sehingga model dengan `#[derive(FromRow, PakemModel)]` tetap kompilasi tanpa konflik.
+- **Fallback `sqlx::Any` di `find()` & `all()`**: Jalur fallback `sqlx::Any` pada `find()` dan `all()` diarahkan ke `Self::from_any_row`.
+
+---
+
 ## [1.1.1] - 2026-12-04
 
 ### ⚡ Dukungan `i32` Primary Key & `pg-fast` (`tokio-postgres`) Row Decode
