@@ -1056,6 +1056,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::save(self, pool).await
             }
 
+            /// Buat & simpan record baru ke database, lalu kembalikan instance model dengan primary key terisi (Laravel: Model::create())
+            pub async fn create(
+                pool: &#krate::database::connection::DatabasePool,
+                mut data: Self,
+            ) -> Result<Self, sqlx::Error> {
+                let id = data.save(pool).await?;
+                data.#primary_key_ident = id as _;
+                Ok(data)
+            }
+
             /// Soft delete instance record ini (Laravel: $model->delete())
             pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await

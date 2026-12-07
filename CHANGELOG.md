@@ -6,6 +6,13 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.2.0] - 2026-12-07
+
+### ✨ `Model::create(pool, data)` di `#[derive(PakemModel)]`
+- **Ergonomic Insert Helper**: Menambahkan `pub async fn create(pool: &#krate::database::connection::DatabasePool, mut data: Self) -> Result<Self, sqlx::Error>` pada blok `impl #name` yang menyimpan model via `data.save(pool).await?`, mengisi field primary key secara otomatis (`data.#primary_key_ident = id as _`), dan mengembalikan `Ok(data)`.
+
+---
+
 ## [1.1.3] - 2026-12-07
 
 ### ✨ `#[derive(PakemModel)]` Kini Meng-generate `FromRow<'r, AnyRow>`
