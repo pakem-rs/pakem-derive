@@ -6,6 +6,18 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.2.1] - 2026-12-09
+
+### 🛠️ Perbaikan Macro `#[derive(PakemModel)]` (Phase 6 WP1)
+- **M1**: Menghapus heuristik nama kolom `information`/`LEFT` pada `select_clause`; memakai decoder lenient `row_decoder`.
+- **M2**: Soft delete di `find()` & `all()` memakai `AND deleted_at IS NULL` tanpa menimpa kondisi sebelumnya.
+- **M3 & M4**: `save()` mengondisikan `updated_at` hanya bila field ada pada struct dan mendukung insert paralel dengan ID unik.
+- **M5**: Quoting identifier kolom/tabel sesuai dialek (`"col"`, `` `col` ``, `[col]`) untuk nama reserved keyword.
+- **M6**: Memperbaiki pluralisasi tabel (mis. `Category` -> `categories`).
+- **M7**: Memakai `#krate::__private::{async_trait, sqlx}` dan `where_eq` dengan `Into<Value>` serta `FromRow` untuk `SqliteRow`/`PgRow`/`MySqlRow`/`AnyRow`.
+
+---
+
 ## [1.2.0] - 2026-12-07
 
 ### ✨ `Model::create(pool, data)` di `#[derive(PakemModel)]`

@@ -166,14 +166,42 @@ fn to_snake_plural(ident: &str) -> String {
             out.push(ch);
         }
     }
-    if !out.ends_with('s') {
+    if out.ends_with('s') {
+        out
+    } else if out.ends_with('y')
+        && out.len() >= 2
+        && !matches!(
+            out.as_bytes()[out.len() - 2],
+            b'a' | b'e' | b'i' | b'o' | b'u'
+        )
+    {
+        out.pop();
+        out.push_str("ies");
+        out
+    } else if out.ends_with("ch") || out.ends_with("sh") || out.ends_with('x') || out.ends_with('z') {
+        out.push_str("es");
+        out
+    } else {
         out.push('s');
+        out
     }
-    out
+}
+
+fn quote_pg(ident: &str) -> String {
+    format!("\"{}\"", ident)
+}
+
+fn quote_mysql(ident: &str) -> String {
+    format!("`{}`", ident)
+}
+
+fn quote_mssql(ident: &str) -> String {
+    format!("[{}]", ident)
 }
 
 /// Deteksi apakah `syn::Type` adalah tipe integer atau `bool` (termasuk di dalam `Option<T>`)
 /// menggunakan AST `syn::Type` tanpa melakukan stringification.
+#[allow(dead_code)]
 fn is_int_or_bool_type(ty: &syn::Type) -> bool {
     match ty {
         syn::Type::Path(tp) => {
@@ -330,41 +358,38 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let select_fields = field_names
         .iter()
         .map(|n| {
+            let q = quote_pg(n);
             if n == "created_at" || n == "updated_at" || n == "deleted_at" {
-                format!("CAST({} AS TEXT) as {}", n, n)
+                format!("CAST({} AS TEXT) as {}", q, q)
             } else {
-                n.clone()
+                q
             }
         })
         .collect::<Vec<_>>()
         .join(", ");
 
-    // Field names untuk SELECT MySQL:
-    // sqlx::Any tidak mendukung tipe MySQL native Date, Time, Timestamp, atau Blob secara langsung.
-    // Kolom information di database MySQL adalah BLOB binary yang tidak didecode AnyRow ke String,
-    // kita select NULL as information agar aman didecode oleh #[sqlx(default)] Option<String>.
-    let mysql_select_fields = field_metas
+    let mssql_select_fields = field_names
         .iter()
-        .map(|(n, _, ty)| {
-            let lower = n.to_lowercase();
-            let is_int_or_bool = is_int_or_bool_type(ty);
-
-            if lower == "information" {
-                format!("NULL as {}", n)
-            } else if (lower.starts_with("is_") || lower.starts_with("has_")) && is_int_or_bool {
-                format!("CAST({} AS SIGNED) as {}", n, n)
-            } else if lower == "created_at"
-                || lower == "updated_at"
-                || lower == "deleted_at"
-                || lower.ends_with("_at")
-                || lower.starts_with("date_")
-                || lower.ends_with("_date")
-                || lower.starts_with("time_")
-                || lower.ends_with("_time")
-            {
-                format!("CAST({} AS CHAR) as {}", n, n)
+        .map(|n| {
+            let q = quote_mssql(n);
+            if n == "created_at" || n == "updated_at" || n == "deleted_at" {
+                format!("CAST({} AS VARCHAR(64)) as {}", q, q)
             } else {
-                n.clone()
+                q
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    // Field names untuk SELECT MySQL (tanpa heuristik nama kolom / NULL as information — M1)
+    let mysql_select_fields = field_names
+        .iter()
+        .map(|n| {
+            let q = quote_mysql(n);
+            if n == "created_at" || n == "updated_at" || n == "deleted_at" {
+                format!("CAST({} AS CHAR) as {}", q, q)
+            } else {
+                q
             }
         })
         .collect::<Vec<_>>()
@@ -374,10 +399,11 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let pg_select_fields = field_names
         .iter()
         .map(|n| {
+            let q = quote_pg(n);
             if n == "created_at" || n == "updated_at" || n == "deleted_at" {
-                format!("to_char({}, 'YYYY-MM-DD HH24:MI:SS') as {}", n, n)
+                format!("to_char({}, 'YYYY-MM-DD HH24:MI:SS') as {}", q, q)
             } else {
-                n.clone()
+                q
             }
         })
         .collect::<Vec<_>>()
@@ -396,23 +422,35 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .map(|i| format!("${}", i))
         .collect::<Vec<_>>()
         .join(", ");
-    let insert_sql_fields = insert_fields.join(", ");
+    let insert_placeholders_mssql = (1..=insert_fields.len())
+        .map(|i| format!("@p{}", i))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let insert_sql_fields_pg = insert_fields.iter().map(|c| quote_pg(c)).collect::<Vec<_>>().join(", ");
+    let insert_sql_fields_mysql = insert_fields.iter().map(|c| quote_mysql(c)).collect::<Vec<_>>().join(", ");
+    let insert_sql_fields_mssql = insert_fields.iter().map(|c| quote_mssql(c)).collect::<Vec<_>>().join(", ");
 
     let update_set_q = insert_fields
         .iter()
-        .map(|n| format!("{} = ?", n))
+        .map(|n| format!("{} = ?", quote_pg(n)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let update_set_mysql = insert_fields
+        .iter()
+        .map(|n| format!("{} = ?", quote_mysql(n)))
         .collect::<Vec<_>>()
         .join(", ");
     let update_set_pg = insert_fields
         .iter()
         .enumerate()
-        .map(|(i, n)| format!("{} = ${}", n, i + 1))
+        .map(|(i, n)| format!("{} = ${}", quote_pg(n), i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let update_set_mssql = insert_fields
         .iter()
         .enumerate()
-        .map(|(i, n)| format!("{} = @p{}", n, i + 1))
+        .map(|(i, n)| format!("{} = @p{}", quote_mssql(n), i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let update_pk_pg_idx = insert_fields.len() + 1;
@@ -430,77 +468,103 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
     let has_deleted_at = field_names.iter().any(|n| n == "deleted_at")
         || input.attrs.iter().any(|a| a.path().is_ident("soft_deletes"));
-    let soft_find = if has_deleted_at { " AND deleted_at IS NULL" } else { "" };
-    let soft_all = if has_deleted_at { " WHERE deleted_at IS NULL" } else { "" };
+    let has_updated_at = field_names.iter().any(|n| n == "updated_at");
+
+    let tbl_pg = quote_pg(&table_name);
+    let tbl_mysql = quote_mysql(&table_name);
+    let tbl_mssql = quote_mssql(&table_name);
+    let pk_pg = quote_pg(&primary_key_field);
+    let pk_mysql = quote_mysql(&primary_key_field);
+    let pk_mssql = quote_mssql(&primary_key_field);
+
+    let soft_find_pg = if has_deleted_at { " AND \"deleted_at\" IS NULL" } else { "" };
+    let soft_find_mysql = if has_deleted_at { " AND `deleted_at` IS NULL" } else { "" };
+    let soft_find_mssql = if has_deleted_at { " AND [deleted_at] IS NULL" } else { "" };
+    let soft_all_pg = if has_deleted_at { " WHERE \"deleted_at\" IS NULL" } else { "" };
+    let soft_all_mysql = if has_deleted_at { " WHERE `deleted_at` IS NULL" } else { "" };
 
     // ── Compile-time SQL constants (zero runtime format! / prepare_sql) ───────
     let sql_find_pg = format!(
         "SELECT {} FROM {} WHERE {} = $1{}",
-        pg_select_fields, table_name, primary_key_field, soft_find
+        pg_select_fields, tbl_pg, pk_pg, soft_find_pg
     );
     let sql_find_mysql = format!(
         "SELECT {} FROM {} WHERE {} = ?{}",
-        mysql_select_fields, table_name, primary_key_field, soft_find
+        mysql_select_fields, tbl_mysql, pk_mysql, soft_find_mysql
     );
     let sql_find_sqlite = format!(
         "SELECT {} FROM {} WHERE {} = ?{}",
-        select_fields, table_name, primary_key_field, soft_find
+        select_fields, tbl_pg, pk_pg, soft_find_pg
     );
     let sql_find_mssql = format!(
         "SELECT {} FROM {} WHERE {} = @p1{}",
-        select_fields, table_name, primary_key_field, soft_find
+        mssql_select_fields, tbl_mssql, pk_mssql, soft_find_mssql
     );
 
     let sql_all_pg = format!(
         "SELECT {} FROM {}{} ORDER BY {} DESC",
-        pg_select_fields, table_name, soft_all, primary_key_field
+        pg_select_fields, tbl_pg, soft_all_pg, pk_pg
     );
     let sql_all_mysql = format!(
         "SELECT {} FROM {}{} ORDER BY {} DESC",
-        mysql_select_fields, table_name, soft_all, primary_key_field
+        mysql_select_fields, tbl_mysql, soft_all_mysql, pk_mysql
     );
     let sql_all_sqlite = format!(
         "SELECT {} FROM {}{} ORDER BY {} DESC",
-        select_fields, table_name, soft_all, primary_key_field
+        select_fields, tbl_pg, soft_all_pg, pk_pg
     );
 
     let sql_insert_pg = format!(
         "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
-        table_name, insert_sql_fields, insert_placeholders_pg, primary_key_field
+        tbl_pg, insert_sql_fields_pg, insert_placeholders_pg, pk_pg
     );
     let sql_insert_sqlite = format!(
         "INSERT INTO {} ({}) VALUES ({}) RETURNING {}",
-        table_name, insert_sql_fields, insert_placeholders_q, primary_key_field
+        tbl_pg, insert_sql_fields_pg, insert_placeholders_q, pk_pg
     );
     let sql_insert_mysql = format!(
         "INSERT INTO {} ({}) VALUES ({})",
-        table_name, insert_sql_fields, insert_placeholders_q
+        tbl_mysql, insert_sql_fields_mysql, insert_placeholders_q
     );
+    let sql_insert_mssql = format!(
+        "INSERT INTO {} ({}) OUTPUT INSERTED.{} VALUES ({})",
+        tbl_mssql, insert_sql_fields_mssql, pk_mssql, insert_placeholders_mssql
+    );
+
+    let updated_clause_pg = if has_updated_at { ", \"updated_at\" = CURRENT_TIMESTAMP" } else { "" };
+    let updated_clause_mysql = if has_updated_at { ", `updated_at` = CURRENT_TIMESTAMP" } else { "" };
+    let updated_clause_mssql = if has_updated_at { ", [updated_at] = CURRENT_TIMESTAMP" } else { "" };
 
     let sql_update_pg = format!(
-        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = ${}",
-        table_name, update_set_pg, primary_key_field, update_pk_pg_idx
+        "UPDATE {} SET {}{} WHERE {} = ${}",
+        tbl_pg, update_set_pg, updated_clause_pg, pk_pg, update_pk_pg_idx
     );
     let sql_update_other = format!(
-        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = ?",
-        table_name, update_set_q, primary_key_field
+        "UPDATE {} SET {}{} WHERE {} = ?",
+        tbl_pg, update_set_q, updated_clause_pg, pk_pg
+    );
+    let sql_update_mysql = format!(
+        "UPDATE {} SET {}{} WHERE {} = ?",
+        tbl_mysql, update_set_mysql, updated_clause_mysql, pk_mysql
     );
     let sql_update_mssql = format!(
-        "UPDATE {} SET {}, updated_at = CURRENT_TIMESTAMP WHERE {} = @p{}",
-        table_name, update_set_mssql, primary_key_field, update_pk_pg_idx
+        "UPDATE {} SET {}{} WHERE {} = @p{}",
+        tbl_mssql, update_set_mssql, updated_clause_mssql, pk_mssql, update_pk_pg_idx
     );
 
-    let (sql_delete_pg, sql_delete_other, sql_delete_mssql) = if has_deleted_at {
+    let (sql_delete_pg, sql_delete_other, sql_delete_mysql, sql_delete_mssql) = if has_deleted_at {
         (
-            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = $1", table_name, primary_key_field),
-            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = ?", table_name, primary_key_field),
-            format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP WHERE {} = @p1", table_name, primary_key_field),
+            format!("UPDATE {} SET \"deleted_at\" = CURRENT_TIMESTAMP WHERE {} = $1 AND \"deleted_at\" IS NULL", tbl_pg, pk_pg),
+            format!("UPDATE {} SET \"deleted_at\" = CURRENT_TIMESTAMP WHERE {} = ? AND \"deleted_at\" IS NULL", tbl_pg, pk_pg),
+            format!("UPDATE {} SET `deleted_at` = CURRENT_TIMESTAMP WHERE {} = ? AND `deleted_at` IS NULL", tbl_mysql, pk_mysql),
+            format!("UPDATE {} SET [deleted_at] = CURRENT_TIMESTAMP WHERE {} = @p1 AND [deleted_at] IS NULL", tbl_mssql, pk_mssql),
         )
     } else {
         (
-            format!("DELETE FROM {} WHERE {} = $1", table_name, primary_key_field),
-            format!("DELETE FROM {} WHERE {} = ?", table_name, primary_key_field),
-            format!("DELETE FROM {} WHERE {} = @p1", table_name, primary_key_field),
+            format!("DELETE FROM {} WHERE {} = $1", tbl_pg, pk_pg),
+            format!("DELETE FROM {} WHERE {} = ?", tbl_pg, pk_pg),
+            format!("DELETE FROM {} WHERE {} = ?", tbl_mysql, pk_mysql),
+            format!("DELETE FROM {} WHERE {} = @p1", tbl_mssql, pk_mssql),
         )
     };
 
@@ -585,8 +649,11 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
     let expanded = quote! {
         #[automatically_derived]
-        #[async_trait::async_trait]
-        impl #krate::database::model::Model for #name {
+        const _: () = {
+            use #krate::__private::async_trait::async_trait as __pakem_async_trait;
+
+            #[__pakem_async_trait]
+            impl #krate::database::model::Model for #name {
             const TABLE: &'static str = #table_name;
             const HAS_SOFT_DELETES: bool = #has_deleted_at;
             const COLUMNS: &'static [&'static str] = &[#(#field_names),*];
@@ -601,14 +668,14 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
             #krate::__pakem_if_sqlite! {
                 #[inline]
-                fn from_sqlite_row(row: &#krate::sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+                fn from_sqlite_row(row: &#krate::sqlx::sqlite::SqliteRow) -> Result<Self, #krate::__private::sqlx::Error> {
                     Ok(Self { #(#positional_fields),* })
                 }
             }
 
             #krate::__pakem_if_postgres! {
                 #[inline]
-                fn from_pg_row(row: &#krate::sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+                fn from_pg_row(row: &#krate::sqlx::postgres::PgRow) -> Result<Self, #krate::__private::sqlx::Error> {
                     Ok(Self { #(#positional_fields_pg),* })
                 }
             }
@@ -622,13 +689,13 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
             #krate::__pakem_if_mysql! {
                 #[inline]
-                fn from_mysql_row(row: &#krate::sqlx::mysql::MySqlRow) -> Result<Self, sqlx::Error> {
+                fn from_mysql_row(row: &#krate::sqlx::mysql::MySqlRow) -> Result<Self, #krate::__private::sqlx::Error> {
                     Ok(Self { #(#positional_fields_mysql),* })
                 }
             }
 
             #[inline]
-            fn from_any_row(row: &#krate::sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+            fn from_any_row(row: &#krate::sqlx::any::AnyRow) -> Result<Self, #krate::__private::sqlx::Error> {
                 Ok(Self { #(#lenient_any_fields),* })
             }
 
@@ -636,7 +703,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 self.#primary_key_ident as i64
             }
 
-            async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
+            async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, #krate::__private::sqlx::Error> {
                 match pool.kind {
                     #krate::database::connection::DatabaseKind::Postgres => {
                         #krate::__pakem_if_postgres! {
@@ -702,7 +769,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 }
             }
 
-            async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
+            async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, #krate::__private::sqlx::Error> {
                 match pool.kind {
                     #krate::database::connection::DatabaseKind::Postgres => {
                         #krate::__pakem_if_postgres! {
@@ -762,7 +829,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
 
             /// Simpan record ke database. Jika record memiliki ID > 0, lakukan UPDATE. Jika ID == 0, lakukan INSERT.
-            async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+            async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
                 if self.#primary_key_ident > 0 {
                     match pool.kind {
                         #krate::database::connection::DatabaseKind::Postgres => {
@@ -804,7 +871,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                         #krate::database::connection::DatabaseKind::MySql => {
                             #krate::__pakem_if_mysql! {
                                 if let Some(ref mysql_pool) = pool.mysql_pool {
-                                    #krate::sqlx::query(#sql_update_other)
+                                    #krate::sqlx::query(#sql_update_mysql)
                                         #(#update_bindings)*
                                         .bind(self.#primary_key_ident)
                                         .execute(mysql_pool)
@@ -812,7 +879,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     return Ok(self.#primary_key_ident as i64);
                                 }
                             }
-                            #krate::sqlx::query(#sql_update_other)
+                            #krate::sqlx::query(#sql_update_mysql)
                                 #(#update_bindings)*
                                 .bind(self.#primary_key_ident)
                                 .execute(&pool.pool)
@@ -887,25 +954,17 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                             }
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
-                            let mut conn = pool.pool.acquire().await?;
-                            let result = #krate::sqlx::query(#sql_insert_mysql)
+                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_mssql)
                                 #(#insert_bindings_other)*
-                                .execute(&mut *conn)
+                                .fetch_one(&pool.pool)
                                 .await?;
-                            if let Some(inserted_id) = result.last_insert_id() {
-                                Ok(inserted_id)
-                            } else {
-                                let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
-                                    .fetch_one(&mut *conn)
-                                    .await?;
-                                Ok(row.0)
-                            }
+                            Ok(row.0)
                         }
                     }
                 }
             }
 
-            async fn delete(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+            async fn delete(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 match pool.kind {
                     #krate::database::connection::DatabaseKind::Postgres => {
                         #krate::__pakem_if_postgres! {
@@ -942,14 +1001,14 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                     #krate::database::connection::DatabaseKind::MySql => {
                         #krate::__pakem_if_mysql! {
                             if let Some(ref mysql_pool) = pool.mysql_pool {
-                                let res = #krate::sqlx::query(#sql_delete_other)
+                                let res = #krate::sqlx::query(#sql_delete_mysql)
                                     .bind(id)
                                     .execute(mysql_pool)
                                     .await?;
                                 return Ok(res.rows_affected() > 0);
                             }
                         }
-                        let res = #krate::sqlx::query(#sql_delete_other)
+                        let res = #krate::sqlx::query(#sql_delete_mysql)
                             .bind(id)
                             .execute(&pool.pool)
                             .await?;
@@ -965,32 +1024,33 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 }
             }
         }
+        };
 
         #[allow(dead_code, non_upper_case_globals)]
         impl #name {
             #(#typed_col_consts)*
 
             /// Ambil semua record aktif (Laravel: Model::all())
-            pub async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, sqlx::Error> {
+            pub async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::all(pool).await
             }
 
             /// Ambil satu record berdasarkan ID. Mengembalikan `Ok(Some(item))` jika ada, `Ok(None)` jika tidak ada (Laravel: Model::find(id)).
-            pub async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Option<Self>, sqlx::Error> {
+            pub async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Option<Self>, #krate::__private::sqlx::Error> {
                 match <Self as #krate::database::model::Model>::find(pool, id).await {
                     Ok(item) => Ok(Some(item)),
-                    Err(sqlx::Error::RowNotFound) => Ok(None),
+                    Err(#krate::__private::sqlx::Error::RowNotFound) => Ok(None),
                     Err(e) => Err(e),
                 }
             }
 
             /// Ambil satu record atau error jika tidak ada (Laravel: Model::findOrFail(id))
-            pub async fn find_or_fail(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, sqlx::Error> {
+            pub async fn find_or_fail(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::find(pool, id).await
             }
 
             /// Hapus record berdasarkan primary key (Laravel: Model::destroy(id))
-            pub async fn destroy(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+            pub async fn destroy(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, id).await
             }
 
@@ -1007,7 +1067,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             /// Query dengan kondisi WHERE column = value (Laravel: Model::where('col', 'val'))
             pub fn where_eq<'a, V>(pool: &'a #krate::database::connection::DatabasePool, column: &'a str, value: V) -> #krate::database::orm::QueryBuilder<'a, Self>
             where
-                V: 'a + Send + sqlx::Encode<'a, sqlx::Any> + sqlx::Type<sqlx::Any>,
+                V: Into<#krate::database::cond::Value>,
             {
                 <Self as #krate::database::model::Model>::where_eq(pool, column, value)
             }
@@ -1042,17 +1102,17 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 pool: &#krate::database::connection::DatabasePool,
                 page: usize,
                 per_page: usize,
-            ) -> Result<#krate::database::orm::LengthAwarePaginator<Self>, sqlx::Error> {
+            ) -> Result<#krate::database::orm::LengthAwarePaginator<Self>, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::paginate(pool, page, per_page).await
             }
 
             /// Hitung total record aktif (Laravel: Model::count())
-            pub async fn count(pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+            pub async fn count(pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::count(pool).await
             }
 
             /// Simpan perubahan pada instance record ini ke database (Laravel: $model->save())
-            pub async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, sqlx::Error> {
+            pub async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::save(self, pool).await
             }
 
@@ -1060,44 +1120,44 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             pub async fn create(
                 pool: &#krate::database::connection::DatabasePool,
                 mut data: Self,
-            ) -> Result<Self, sqlx::Error> {
+            ) -> Result<Self, #krate::__private::sqlx::Error> {
                 let id = data.save(pool).await?;
                 data.#primary_key_ident = id as _;
                 Ok(data)
             }
 
             /// Soft delete instance record ini (Laravel: $model->delete())
-            pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+            pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Soft delete instance record ini (Laravel: $model->soft_delete())
-            pub async fn soft_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+            pub async fn soft_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Pulihkan instance record ini dari soft delete (Laravel: $model->restore())
-            pub async fn restore(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+            pub async fn restore(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::restore(pool, self.#primary_key_ident as i64).await
             }
 
             /// Hapus permanen instance record ini dari database (Laravel: $model->forceDelete())
-            pub async fn force_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, sqlx::Error> {
+            pub async fn force_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::force_delete(pool, self.#primary_key_ident as i64).await
             }
 
             /// Pulihkan record berdasarkan ID (Laravel: Model::restore(id))
-            pub async fn restore_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+            pub async fn restore_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::restore(pool, id).await
             }
 
             /// Hapus permanen record berdasarkan ID (Laravel: Model::forceDelete(id))
-            pub async fn force_delete_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
+            pub async fn force_delete_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::force_delete(pool, id).await
             }
 
             /// Relasi Has Many (Laravel: $this->hasMany(Post::class, 'user_id'))
-            pub async fn has_many<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<Vec<R>, sqlx::Error>
+            pub async fn has_many<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<Vec<R>, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
             {
@@ -1105,7 +1165,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
 
             /// Relasi Has One (Laravel: $this->hasOne(Profile::class, 'user_id'))
-            pub async fn has_one<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<R, sqlx::Error>
+            pub async fn has_one<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<R, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
             {
@@ -1113,7 +1173,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
 
             /// Relasi Belongs To (Laravel: $this->belongsTo(User::class, 'user_id'))
-            pub async fn belongs_to<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key_id: i64) -> Result<R, sqlx::Error>
+            pub async fn belongs_to<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key_id: i64) -> Result<R, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
             {
@@ -1127,7 +1187,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 pivot_table: &str,
                 foreign_key: &str,
                 related_key: &str,
-            ) -> Result<Vec<R>, sqlx::Error>
+            ) -> Result<Vec<R>, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
             {
@@ -1143,8 +1203,35 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
         #[automatically_derived]
         impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::any::AnyRow> for #name {
-            fn from_row(row: &'r #krate::sqlx::any::AnyRow) -> ::std::result::Result<Self, #krate::sqlx::Error> {
+            fn from_row(row: &'r #krate::sqlx::any::AnyRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::from_any_row(row)
+            }
+        }
+
+        #krate::__pakem_if_sqlite! {
+            #[automatically_derived]
+            impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::sqlite::SqliteRow> for #name {
+                fn from_row(row: &'r #krate::sqlx::sqlite::SqliteRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
+                    <Self as #krate::database::model::Model>::from_sqlite_row(row)
+                }
+            }
+        }
+
+        #krate::__pakem_if_postgres! {
+            #[automatically_derived]
+            impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::postgres::PgRow> for #name {
+                fn from_row(row: &'r #krate::sqlx::postgres::PgRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
+                    <Self as #krate::database::model::Model>::from_pg_row(row)
+                }
+            }
+        }
+
+        #krate::__pakem_if_mysql! {
+            #[automatically_derived]
+            impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::mysql::MySqlRow> for #name {
+                fn from_row(row: &'r #krate::sqlx::mysql::MySqlRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
+                    <Self as #krate::database::model::Model>::from_mysql_row(row)
+                }
             }
         }
     };
