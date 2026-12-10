@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.3.1] - 2026-12-11
+
+### 🐛 Perbaikan Decoder Native MySQL / PostgreSQL / SQLite (Issue #1)
+- **Lenient `from_mysql_row`, `from_pg_row`, & `from_sqlite_row`**:
+  - Makro `#[derive(PakemModel)]` kini membangkitkan decoder lenient (`try_get_mysql_*_lenient`, `try_get_pg_*_lenient`, `try_get_sqlite_*_lenient`) berbasis nama kolom untuk `MySqlRow`, `PgRow`, dan `SqliteRow`, sehingga kolom `DATE`, `TIME`, `DATETIME`, `TIMESTAMP`, `BIGINT UNSIGNED`, `DECIMAL`, `BLOB`, dan `NULL` dapat dibaca aman ke `String`, `Option<String>`, `i64`, `f64`, `bool`, atau `Vec<u8>`.
+
+---
+
 ## [1.3.0] - 2026-12-11
 
 ### ✨ Phase 7: Kolom `#[pakem(lazy)]`, `Option<Vec<u8>>`, & `FromMssqlRow`

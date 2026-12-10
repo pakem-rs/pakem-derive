@@ -612,64 +612,51 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             quote! { #ident: row.try_get(#idx)? }
         }
     }).collect();
-    let positional_fields_pg = &positional_fields;
-    let positional_fields_mysql = &positional_fields;
-    let positional_fields = &positional_fields;
+    let _positional_fields = &positional_fields;
 
-    // ── Lenient AnyRow decode (MySQL TEXT/BLOB, BIGINT UNSIGNED, TIMESTAMP, TINYINT) ──
-    let lenient_any_fields: Vec<_> = field_metas
-        .iter()
-        .map(|(col_name, ident, ty, is_lazy)| {
-            if *is_lazy {
-                return quote! {
-                    #ident: ::std::default::Default::default()
+    // ── Lenient row decode (MySQL DATE/TIME/DATETIME/TIMESTAMP/TEXT/BLOB, BIGINT UNSIGNED, TINYINT) ──
+    let build_lenient_fields = |prefix: &str| -> Vec<proc_macro2::TokenStream> {
+        field_metas
+            .iter()
+            .map(|(col_name, ident, ty, is_lazy)| {
+                if *is_lazy {
+                    return quote! {
+                        #ident: ::std::default::Default::default()
+                    };
+                }
+                let ty_str = quote!(#ty).to_string().replace(' ', "");
+                let fn_suffix = match ty_str.as_str() {
+                    "String" => Some("string_lenient"),
+                    "Option<String>" => Some("opt_string_lenient"),
+                    "i64" => Some("i64_lenient"),
+                    "Option<i64>" => Some("opt_i64_lenient"),
+                    "i32" => Some("i32_lenient"),
+                    "Option<i32>" => Some("opt_i32_lenient"),
+                    "bool" => Some("bool_lenient"),
+                    "Option<bool>" => Some("opt_bool_lenient"),
+                    "f64" => Some("f64_lenient"),
+                    "Option<f64>" => Some("opt_f64_lenient"),
+                    "Vec<u8>" => Some("bytes_lenient"),
+                    "Option<Vec<u8>>" => Some("opt_bytes_lenient"),
+                    _ => None,
                 };
-            }
-            let ty_str = quote!(#ty).to_string().replace(' ', "");
-            match ty_str.as_str() {
-                "String" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_string_lenient(row, #col_name)?
-                },
-                "Option<String>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_string_lenient(row, #col_name)?
-                },
-                "i64" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_i64_lenient(row, #col_name)?
-                },
-                "Option<i64>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_i64_lenient(row, #col_name)?
-                },
-                "i32" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_i32_lenient(row, #col_name)?
-                },
-                "Option<i32>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_i32_lenient(row, #col_name)?
-                },
-                "bool" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_bool_lenient(row, #col_name)?
-                },
-                "Option<bool>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_bool_lenient(row, #col_name)?
-                },
-                "f64" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_f64_lenient(row, #col_name)?
-                },
-                "Option<f64>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_f64_lenient(row, #col_name)?
-                },
-                "Vec<u8>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_bytes_lenient(row, #col_name)?
-                },
-                "Option<Vec<u8>>" => quote! {
-                    #ident: #krate::database::row_decoder::try_get_opt_bytes_lenient(row, #col_name)?
-                },
-                _ => quote! {
-                    #ident: #krate::sqlx::Row::try_get(row, #col_name)?
-                },
-            }
-        })
-        .collect();
-    let lenient_any_fields = &lenient_any_fields;
+                if let Some(suffix) = fn_suffix {
+                    let fn_ident = quote::format_ident!("try_get_{}{}", prefix, suffix);
+                    quote! {
+                        #ident: #krate::database::row_decoder::#fn_ident(row, #col_name)?
+                    }
+                } else {
+                    quote! {
+                        #ident: #krate::sqlx::Row::try_get(row, #col_name)?
+                    }
+                }
+            })
+            .collect()
+    };
+    let lenient_any_fields = &build_lenient_fields("");
+    let lenient_mysql_fields = &build_lenient_fields("mysql_");
+    let lenient_pg_fields = &build_lenient_fields("pg_");
+    let lenient_sqlite_fields = &build_lenient_fields("sqlite_");
     let update_bindings = &update_bindings;
     let insert_bindings_pg = &insert_bindings_pg;
     let insert_bindings_other = &insert_bindings_other;
@@ -714,14 +701,14 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             #krate::__pakem_if_sqlite! {
                 #[inline]
                 fn from_sqlite_row(row: &#krate::sqlx::sqlite::SqliteRow) -> Result<Self, #krate::__private::sqlx::Error> {
-                    Ok(Self { #(#positional_fields),* })
+                    Ok(Self { #(#lenient_sqlite_fields),* })
                 }
             }
 
             #krate::__pakem_if_postgres! {
                 #[inline]
                 fn from_pg_row(row: &#krate::sqlx::postgres::PgRow) -> Result<Self, #krate::__private::sqlx::Error> {
-                    Ok(Self { #(#positional_fields_pg),* })
+                    Ok(Self { #(#lenient_pg_fields),* })
                 }
             }
 
@@ -735,7 +722,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             #krate::__pakem_if_mysql! {
                 #[inline]
                 fn from_mysql_row(row: &#krate::sqlx::mysql::MySqlRow) -> Result<Self, #krate::__private::sqlx::Error> {
-                    Ok(Self { #(#positional_fields_mysql),* })
+                    Ok(Self { #(#lenient_mysql_fields),* })
                 }
             }
 
