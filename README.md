@@ -1,11 +1,11 @@
 # 🔮 Pakem Derive (`pakem-derive`)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/pakem-rs/pakem/1.x/resources/images/logo.svg" alt="Pakem Framework Logo" width="120">
+  <img src="https://raw.githubusercontent.com/pakem-rs/framework/main/resources/images/logo.svg" alt="Pakem Framework Logo" width="120">
 </p>
 
 > **"Look like Laravel, Run at Rust Speed."**  
-> _Procedural macros powering Pakem Framework — Model ORM derivation, active record methods, declarative form validation, and routing._
+> _Procedural macros powering Pakem Framework & `pakem-orm` — Model ORM derivation, typed columns, lazy BLOB loading, lenient row decoding, and declarative form validation._
 
 [![Crates.io](https://img.shields.io/crates/v/pakem-derive.svg)](https://crates.io/crates/pakem-derive)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -16,17 +16,18 @@
 
 ## 🌟 Fitur Utama
 
-`pakem-macros` menyediakan makro prosedural (_procedural macros_) yang membebaskan pengembang dari penulisan kode repetitif (_boilerplate_):
+`pakem-derive` menyediakan makro prosedural (_procedural macros_) yang membebaskan pengembang dari penulisan kode repetitif (_boilerplate_):
 
 1. **`#[derive(PakemModel)]`**:
-   - Membangkitkan implementasi trait `Model` secara otomatis.
-   - Menyediakan fungsi CRUD statis dan instance: `find()`, `all()`, `create()`, `save()`, `delete()`, `paginate()`.
-   - Menghubungkan model ke **Fluent Query Builder** (`User::query(db)`).
-   - Mendukung kustomisasi tabel (`#[table("nama_tabel")]`), primary key kustom (`#[primary_key("id")]`), dan relasi deklaratif `has_many!`, `belongs_to!`, `belongs_to_many!`.
+   - Membangkitkan implementasi trait `Model` secara otomatis beserta fungsi CRUD statis & instance: `find()`, `all()`, `create()`, `save()`, `delete()`, `query()`, `native()`, `paginate()`, `factory()`.
+   - Menghasilkan **Typed Column Constants** (`User::ID`, `User::EMAIL`, `Pegawai::KD_PEGAWAI`) untuk compile-time query safety, termasuk `.cast("VARCHAR(50)")`, `.eq(...)`, `.like(...)`, `.asc()`, `.desc()`.
+   - Menghasilkan **`FromRow` lenient** untuk `AnyRow`, `SqliteRow`, `PgRow`, `MySqlRow`, serta **`FromMssqlRow`** (saat fitur `mssql` aktif) — mendukung kolom nullable, konversi numerik/teks longgar, dan kolom biner `Vec<u8>` / `Option<Vec<u8>>` (**tanpa** perlu menambahkan `FromRow` di `#[derive(...)]`).
+   - Mendukung atribut **`#[pakem(lazy)]`** (atau `#[lazy]`) untuk mengecualikan kolom BLOB/gambar besar dari `SELECT` bawaan (`SELECT_COLUMNS` & `LAZY_COLUMNS`) agar hanya dimuat saat dibutuhkan lewat `.value(Col)` atau `.blob_len(Col)`.
+   - Mendukung kustomisasi tabel (`#[pakem(table = "dbo.pegawai", crate = "::pakem_orm")]` atau `#[table("nama_tabel")]`), primary key kustom (`#[primary_key]`), Smart Soft Deletes (`deleted_at: Option<String>`), serta relasi `has_many!`, `has_one!`, `belongs_to!`, `belongs_to_many!`.
 
 2. **`#[pakem_form]`**:
-   - Validasi form deklaratif dengan sintaks yang ekspresif ala Laravel: `#[rule("required|email|min:3|max:50")]`.
-   - Mengubah aturan teks secara otomatis menjadi validator bawaan tanpa konfigurasi manual yang berbelit-belit.
+   - Validasi form deklaratif dengan sintaks ekspresif ala Laravel: `#[rule("required|email|min:3|max:50")]`.
+   - Mengubah aturan teks secara otomatis menjadi implementasi `validator::Validate` dan error pesan lokal tanpa konfigurasi manual yang berbelit-belit.
 
 ---
 
@@ -36,10 +37,12 @@ Tambahkan dependensi ke berkas `Cargo.toml` Anda:
 
 ```toml
 [dependencies]
-pakem-derive = "1.1.1"
+pakem-derive = "1.3.0"
+pakem-orm = "0.4.0"
+serde = { version = "1", features = ["derive"] }
 ```
 
-_(Catatan: Jika Anda menggunakan `pakem` atau `pakem-framework`, makro ini sudah diekspor ulang secara otomatis melalui `pakem::prelude::_`)\*.
+_(Catatan: Jika Anda menggunakan framework `pakem`, kedua crate di atas sudah diekspor ulang secara otomatis melalui `pakem::prelude::*`.)_
 
 ---
 
@@ -47,39 +50,57 @@ _(Catatan: Jika Anda menggunakan `pakem` atau `pakem-framework`, makro ini sudah
 
 ### 1. Derive Model ORM (`#[derive(PakemModel)]`)
 
-Cukup tambahkan derive pada struct entitas Anda:
+> **Penting:** Jangan sertakan `FromRow` di dalam `#[derive(...)]` karena `#[derive(PakemModel)]` sudah membangkitkan `FromRow` & `FromMssqlRow` versi lenient sendiri (termasuk dukungan `Option<Vec<u8>>` dan nullable fallback).
 
 ```rust
-use pakem::prelude::*;
+use pakem_orm::prelude::*; // atau `use pakem::prelude::*;`
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
-#[table("users")]
-pub struct User {
+#[pakem(table = "dbo.pegawai", crate = "::pakem_orm")] // di dalam pakem framework cukup `#[table("dbo.pegawai")]`
+pub struct Pegawai {
+    #[primary_key]
     pub id: i64,
-    pub name: String,
-    pub email: String,
+    pub kd_pegawai: String,
+    pub nama: String,
+    #[pakem(lazy)]
+    pub foto: Option<Vec<u8>>, // Dikecualikan dari SELECT * bawaan
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    pub deleted_at: Option<String>,
 }
 ```
 
-Setelah didefinisikan, struct otomatis memiliki metode ekspresif:
+Contoh penggunaan setelah `PakemModel` didefinisikan:
 
 ```rust
-// 1. Ambil data berdasarkan ID
-let user = User::find(req.db(), 1).await?;
-
-// 2. Query builder chaining
-let active_users = User::query(req.db())
-    .where_eq("email", "john@example.com")
-    .order_by("name", "ASC")
+// 1. Ambil koleksi ringan (kolom #[pakem(lazy)] tidak ikut di-SELECT)
+let list = Pegawai::native(db)
+    .where_col(Pegawai::NAMA.like("Budi%"))
+    .order_col(Pegawai::ID.desc())
+    .limit(20)
     .get()
     .await?;
 
-// 3. Paginasi otomatis
-let paginator = User::paginate(req.db(), page, per_page).await?;
+// 2. Ambil satu kolom BLOB spesifik secara bertipe & aman (dengan CAST bila perlu)
+let foto: Option<Vec<u8>> = Pegawai::native(db)
+    .where_col(Pegawai::KD_PEGAWAI.cast("VARCHAR(50)").eq("PG-001"))
+    .value(Pegawai::FOTO)
+    .await?;
+
+// 3. Simpan & paginasi via Eloquent
+let created = Pegawai::create(db, Pegawai { kd_pegawai: "PG-002".into(), nama: "Ani".into(), ..Default::default() }).await?;
+let page = Pegawai::paginate(db, 1, 15).await?;
 ```
+
+#### Ringkasan Atribut `PakemModel`
+
+| Atribut | Target | Fungsi |
+| --- | --- | --- |
+| `#[table("...")]` | Struct | Nama tabel (mendukung `dbo.pegawai` untuk MSSQL) |
+| `#[pakem(table = "...", crate = "...")]` | Struct | Konfigurasi tabel dan path crate ORM (mis. `"::pakem_orm"` untuk standalone) |
+| `#[primary_key]` | Field | Menandai kolom primary key selain `id` |
+| `#[pakem(lazy)]` / `#[lazy]` | Field | Mengecualikan kolom berat (mis. `Option<Vec<u8>>`) dari `SELECT` bawaan |
 
 ---
 
@@ -113,20 +134,6 @@ Aturan yang didukung:
 
 ---
 
-## 🤝 Berkontribusi (Contributing)
+## MSRV & Lisensi
 
-Kontribusi dari komunitas sangat dinantikan!
-
-1. Fork repositori ini.
-2. Buat branch fitur (`git checkout -b feature/nama-fitur`).
-3. Jalankan pengujian (`cargo check`).
-4. Commit perubahan Anda (`git commit -m 'feat: tambah fitur macro baru'`).
-5. Push ke branch Anda (`git push origin feature/nama-fitur`).
-6. Buka **Pull Request**.
-
----
-
-## 📜 Lisensi
-
-Pakem Macros dirilis di bawah lisensi terbuka [MIT License](LICENSE).  
-Dikelola oleh tim pengembang [Pakem Framework](https://github.com/pakem-rs/framework).
+Membutuhkan Rust **1.85+** (Edition 2024). Berlisensi **MIT**.

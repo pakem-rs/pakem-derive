@@ -336,10 +336,23 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .and_then(|f| f.ident.clone())
         .unwrap_or_else(|| syn::Ident::new("id", proc_macro2::Span::call_site()));
 
-    let mut field_metas: Vec<(String, syn::Ident, syn::Type)> = Vec::with_capacity(fields.len());
+    let mut field_metas: Vec<(String, syn::Ident, syn::Type, bool)> = Vec::with_capacity(fields.len());
     for f in &fields {
         let ident = f.ident.as_ref().unwrap().clone();
         let ty = f.ty.clone();
+        let mut is_lazy = f.attrs.iter().any(|attr| attr.path().is_ident("lazy"));
+        for attr in &f.attrs {
+            if attr.path().is_ident("pakem") {
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("lazy") {
+                        is_lazy = true;
+                        Ok(())
+                    } else {
+                        Err(meta.error("atribut field #[pakem(...)] tidak dikenal; gunakan: lazy"))
+                    }
+                })?;
+            }
+        }
         let col_name = if let Some(attr) = f.attrs.iter().find(|attr| attr.path().is_ident("column")) {
             let lit = attr.parse_args::<LitStr>()?;
             let val = lit.value();
@@ -349,13 +362,23 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             let s = ident.to_string();
             s.strip_prefix("r#").unwrap_or(&s).to_string()
         };
-        field_metas.push((col_name, ident, ty));
+        field_metas.push((col_name, ident, ty, is_lazy));
     }
 
-    let field_names: Vec<String> = field_metas.iter().map(|(c, _, _)| c.clone()).collect();
+    let field_names: Vec<String> = field_metas.iter().map(|(c, _, _, _)| c.clone()).collect();
+    let eager_field_names: Vec<String> = field_metas
+        .iter()
+        .filter(|(_, _, _, lazy)| !*lazy)
+        .map(|(c, _, _, _)| c.clone())
+        .collect();
+    let lazy_field_names: Vec<String> = field_metas
+        .iter()
+        .filter(|(_, _, _, lazy)| *lazy)
+        .map(|(c, _, _, _)| c.clone())
+        .collect();
 
     // Field names untuk SELECT SQLite (CAST timestamp ke TEXT agar selalu cocok dengan Option<String>)
-    let select_fields = field_names
+    let select_fields = eager_field_names
         .iter()
         .map(|n| {
             let q = quote_pg(n);
@@ -368,7 +391,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .collect::<Vec<_>>()
         .join(", ");
 
-    let mssql_select_fields = field_names
+    let mssql_select_fields = eager_field_names
         .iter()
         .map(|n| {
             let q = quote_mssql(n);
@@ -382,7 +405,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .join(", ");
 
     // Field names untuk SELECT MySQL (tanpa heuristik nama kolom / NULL as information — M1)
-    let mysql_select_fields = field_names
+    let mysql_select_fields = eager_field_names
         .iter()
         .map(|n| {
             let q = quote_mysql(n);
@@ -396,7 +419,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .join(", ");
 
     // Field names untuk SELECT PostgreSQL (format timestamp dengan to_char agar aman didecode ke Option<String>)
-    let pg_select_fields = field_names
+    let pg_select_fields = eager_field_names
         .iter()
         .map(|n| {
             let q = quote_pg(n);
@@ -410,12 +433,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .join(", ");
 
     // Field names untuk INSERT (lewati primary key & timestamp auto)
-    let insert_metas: Vec<&(String, syn::Ident, syn::Type)> = field_metas
+    let insert_metas: Vec<&(String, syn::Ident, syn::Type, bool)> = field_metas
         .iter()
-        .filter(|(col, _, _)| col != &primary_key_field && col != "created_at" && col != "updated_at" && col != "deleted_at")
+        .filter(|(col, _, _, _)| col != &primary_key_field && col != "created_at" && col != "updated_at" && col != "deleted_at")
         .collect();
 
-    let insert_fields: Vec<String> = insert_metas.iter().map(|(col, _, _)| col.clone()).collect();
+    let insert_fields: Vec<String> = insert_metas.iter().map(|(col, _, _, _)| col.clone()).collect();
 
     let insert_placeholders_q = vec!["?"; insert_fields.len()].join(", ");
     let insert_placeholders_pg = (1..=insert_fields.len())
@@ -456,13 +479,13 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let update_pk_pg_idx = insert_fields.len() + 1;
 
     // Bindings untuk INSERT & UPDATE
-    let insert_bindings_pg: Vec<_> = insert_metas.iter().map(|(_, ident, _)| {
+    let insert_bindings_pg: Vec<_> = insert_metas.iter().map(|(_, ident, _, _)| {
         quote! { .bind(&self.#ident) }
     }).collect();
 
     let insert_bindings_other = insert_bindings_pg.clone();
 
-    let update_bindings: Vec<_> = insert_metas.iter().map(|(_, ident, _)| {
+    let update_bindings: Vec<_> = insert_metas.iter().map(|(_, ident, _, _)| {
         quote! { .bind(&self.#ident) }
     }).collect();
 
@@ -569,14 +592,24 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     };
 
     // ── Positional row decode (zero column-name hash lookups) ──────────────────
-    let positional_fields: Vec<_> = field_metas.iter().enumerate().map(|(idx, (_, ident, _))| {
-        quote! {
-            #ident: #krate::sqlx::Row::try_get(row, #idx)?
+    let mut eager_idx = 0usize;
+    let positional_fields: Vec<_> = field_metas.iter().map(|(_, ident, _, is_lazy)| {
+        if *is_lazy {
+            quote! { #ident: ::std::default::Default::default() }
+        } else {
+            let idx = eager_idx;
+            eager_idx += 1;
+            quote! { #ident: #krate::sqlx::Row::try_get(row, #idx)? }
         }
     }).collect();
-    let positional_fields_tokio_pg: Vec<_> = field_metas.iter().enumerate().map(|(idx, (_, ident, _))| {
-        quote! {
-            #ident: row.try_get(#idx)?
+    let mut eager_idx_pg = 0usize;
+    let positional_fields_tokio_pg: Vec<_> = field_metas.iter().map(|(_, ident, _, is_lazy)| {
+        if *is_lazy {
+            quote! { #ident: ::std::default::Default::default() }
+        } else {
+            let idx = eager_idx_pg;
+            eager_idx_pg += 1;
+            quote! { #ident: row.try_get(#idx)? }
         }
     }).collect();
     let positional_fields_pg = &positional_fields;
@@ -586,7 +619,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     // ── Lenient AnyRow decode (MySQL TEXT/BLOB, BIGINT UNSIGNED, TIMESTAMP, TINYINT) ──
     let lenient_any_fields: Vec<_> = field_metas
         .iter()
-        .map(|(col_name, ident, ty)| {
+        .map(|(col_name, ident, ty, is_lazy)| {
+            if *is_lazy {
+                return quote! {
+                    #ident: ::std::default::Default::default()
+                };
+            }
             let ty_str = quote!(#ty).to_string().replace(' ', "");
             match ty_str.as_str() {
                 "String" => quote! {
@@ -619,6 +657,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 "Option<f64>" => quote! {
                     #ident: #krate::database::row_decoder::try_get_opt_f64_lenient(row, #col_name)?
                 },
+                "Vec<u8>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_bytes_lenient(row, #col_name)?
+                },
+                "Option<Vec<u8>>" => quote! {
+                    #ident: #krate::database::row_decoder::try_get_opt_bytes_lenient(row, #col_name)?
+                },
                 _ => quote! {
                     #ident: #krate::sqlx::Row::try_get(row, #col_name)?
                 },
@@ -631,7 +675,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let insert_bindings_other = &insert_bindings_other;
 
     // ── Typed Column<Self, T> constants ───────────────────────────────────────
-    let typed_col_consts = field_metas.iter().map(|(col_name, ident, ty)| {
+    let typed_col_consts = field_metas.iter().map(|(col_name, ident, ty, _)| {
         let raw_ident = ident.to_string();
         let clean = raw_ident.strip_prefix("r#").unwrap_or(&raw_ident);
         let upper = clean.to_ascii_uppercase();
@@ -657,6 +701,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             const TABLE: &'static str = #table_name;
             const HAS_SOFT_DELETES: bool = #has_deleted_at;
             const COLUMNS: &'static [&'static str] = &[#(#field_names),*];
+            const LAZY_COLUMNS: &'static [&'static str] = &[#(#lazy_field_names),*];
 
             fn select_clause(kind: #krate::database::connection::DatabaseKind) -> &'static str {
                 match kind {

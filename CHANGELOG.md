@@ -6,6 +6,18 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.3.0] - 2026-12-11
+
+### ✨ Phase 7: Kolom `#[pakem(lazy)]`, `Option<Vec<u8>>`, & `FromMssqlRow`
+- **Kolom Lazy (`#[pakem(lazy)]` / `#[lazy]`)**:
+  - Mengecualikan field bertipe berat (mis. `foto: Option<Vec<u8>>`) dari `SELECT_COLUMNS` dan mengekspornya ke `Model::LAZY_COLUMNS` agar query daftar tidak menarik BLOB besar secara bawaan.
+- **Dukungan BLOB & Decoder Lenient (`Vec<u8>` / `Option<Vec<u8>>`)**:
+  - Cabang dekoder `try_get_bytes_lenient` & `try_get_opt_bytes_lenient` otomatis di-generate pada implementasi `FromRow` untuk `AnyRow`, `SqliteRow`, `PgRow`, dan `MySqlRow`.
+- **MSSQL Native Row (`#[cfg(feature = "mssql")] Model::from_mssql_row`)**:
+  - Makro `#[derive(PakemModel)]` kini membangkitkan `from_mssql_row(row: &tiberius::Row)` di bawah feature gate `mssql` menggunakan `mssql_adapter::try_row_to_json`.
+
+---
+
 ## [1.2.1] - 2026-12-09
 
 ### 🛠️ Perbaikan Macro `#[derive(PakemModel)]` (Phase 6 WP1)
