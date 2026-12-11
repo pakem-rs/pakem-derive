@@ -478,7 +478,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         .join(", ");
     let update_pk_pg_idx = insert_fields.len() + 1;
 
-    // Bindings untuk INSERT & UPDATE
+    let insert_field_refs: Vec<_> = insert_metas.iter().map(|(_, ident, _, _)| {
+        quote! { &self.#ident as &dyn #krate::database::row_decoder::ToModelBind }
+    }).collect();
+    let update_field_refs = &insert_field_refs;
+
+    // Bindings untuk INSERT & UPDATE (jalur fallback Any / MSSQL)
     let insert_bindings_pg: Vec<_> = insert_metas.iter().map(|(_, ident, _, _)| {
         quote! { .bind(&self.#ident) }
     }).collect();
@@ -632,6 +637,20 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                     "Option<i64>" => Some("opt_i64_lenient"),
                     "i32" => Some("i32_lenient"),
                     "Option<i32>" => Some("opt_i32_lenient"),
+                    "u64" => Some("u64_lenient"),
+                    "Option<u64>" => Some("opt_u64_lenient"),
+                    "u32" => Some("u32_lenient"),
+                    "Option<u32>" => Some("opt_u32_lenient"),
+                    "Decimal" | "rust_decimal::Decimal" => Some("decimal_lenient"),
+                    "Option<Decimal>" | "Option<rust_decimal::Decimal>" => Some("opt_decimal_lenient"),
+                    "NaiveDate" | "chrono::NaiveDate" => Some("naive_date_lenient"),
+                    "Option<NaiveDate>" | "Option<chrono::NaiveDate>" => Some("opt_naive_date_lenient"),
+                    "NaiveDateTime" | "chrono::NaiveDateTime" => Some("naive_datetime_lenient"),
+                    "Option<NaiveDateTime>" | "Option<chrono::NaiveDateTime>" => Some("opt_naive_datetime_lenient"),
+                    "DateTime<Utc>" | "chrono::DateTime<chrono::Utc>" | "chrono::DateTime<Utc>" => Some("datetime_utc_lenient"),
+                    "Option<DateTime<Utc>>" | "Option<chrono::DateTime<chrono::Utc>>" | "Option<chrono::DateTime<Utc>>" => Some("opt_datetime_utc_lenient"),
+                    "serde_json::Value" => Some("json_value_lenient"),
+                    "Option<serde_json::Value>" => Some("opt_json_value_lenient"),
                     "bool" => Some("bool_lenient"),
                     "Option<bool>" => Some("opt_bool_lenient"),
                     "f64" => Some("f64_lenient"),
@@ -726,9 +745,11 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 }
             }
 
-            #[inline]
-            fn from_any_row(row: &#krate::sqlx::any::AnyRow) -> Result<Self, #krate::__private::sqlx::Error> {
-                Ok(Self { #(#lenient_any_fields),* })
+            #krate::__pakem_if_any_fallback! {
+                #[inline]
+                fn from_any_row(row: &#krate::sqlx::any::AnyRow) -> Result<Self, #krate::__private::sqlx::Error> {
+                    Ok(Self { #(#lenient_any_fields),* })
+                }
             }
 
             fn primary_key(&self) -> i64 {
@@ -749,11 +770,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_find_pg)
-                            .bind(id)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_one(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_find_pg)
+                                .bind(id)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_one(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Sqlite => {
                         #krate::__pakem_if_sqlite! {
@@ -767,11 +793,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_find_sqlite)
-                            .bind(id)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_one(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_find_sqlite)
+                                .bind(id)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_one(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::MySql => {
                         #krate::__pakem_if_mysql! {
@@ -785,18 +816,28 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_find_mysql)
-                            .bind(id)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_one(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_find_mysql)
+                                .bind(id)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_one(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Mssql => {
-                        #krate::sqlx::query(#sql_find_mssql)
-                            .bind(id)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_one(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_find_mssql)
+                                .bind(id)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_one(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                 }
             }
@@ -814,10 +855,15 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_all_pg)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_all(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_all_pg)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_all(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Sqlite => {
                         #krate::__pakem_if_sqlite! {
@@ -830,10 +876,15 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_all_sqlite)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_all(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_all_sqlite)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_all(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::MySql => {
                         #krate::__pakem_if_mysql! {
@@ -846,16 +897,26 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                     .await;
                             }
                         }
-                        #krate::sqlx::query(#sql_all_mysql)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_all(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_all_mysql)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_all(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Mssql => {
-                        #krate::sqlx::query(#sql_all_sqlite)
-                            .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
-                            .fetch_all(&pool.pool)
-                            .await
+                        #krate::__pakem_if_any_fallback! {
+                            return #krate::sqlx::query(#sql_all_sqlite)
+                                .try_map(|row: #krate::sqlx::any::AnyRow| Self::from_any_row(&row))
+                                .fetch_all(&pool.pool)
+                                .await;
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                 }
             }
@@ -867,64 +928,93 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                         #krate::database::connection::DatabaseKind::Postgres => {
                             #krate::__pakem_if_postgres! {
                                 if let Some(ref pg_pool) = pool.pg_pool {
-                                    #krate::sqlx::query(#sql_update_pg)
-                                        #(#update_bindings)*
-                                        .bind(self.#primary_key_ident)
+                                    let mut args = #krate::sqlx::postgres::PgArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::postgres::Postgres>(
+                                        &mut args,
+                                        &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                    )?;
+                                    #krate::sqlx::query_with(#sql_update_pg, args)
                                         .execute(pg_pool)
                                         .await?;
                                     return Ok(self.#primary_key_ident as i64);
                                 }
                             }
-                            #krate::sqlx::query(#sql_update_pg)
-                                #(#update_bindings)*
-                                .bind(self.#primary_key_ident)
-                                .execute(&pool.pool)
-                                .await?;
-                            Ok(self.#primary_key_ident as i64)
+                            #krate::__pakem_if_any_fallback! {
+                                #krate::sqlx::query(#sql_update_pg)
+                                    #(#update_bindings)*
+                                    .bind(self.#primary_key_ident)
+                                    .execute(&pool.pool)
+                                    .await?;
+                                return Ok(self.#primary_key_ident as i64);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                         #krate::database::connection::DatabaseKind::Sqlite => {
                             #krate::__pakem_if_sqlite! {
                                 if let Some(ref sqlite_pool) = pool.sqlite_pool {
-                                    #krate::sqlx::query(#sql_update_other)
-                                        #(#update_bindings)*
-                                        .bind(self.#primary_key_ident)
+                                    let mut args = #krate::sqlx::sqlite::SqliteArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::sqlite::Sqlite>(
+                                        &mut args,
+                                        &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                    )?;
+                                    #krate::sqlx::query_with(#sql_update_other, args)
                                         .execute(sqlite_pool)
                                         .await?;
                                     return Ok(self.#primary_key_ident as i64);
                                 }
                             }
-                            #krate::sqlx::query(#sql_update_other)
-                                #(#update_bindings)*
-                                .bind(self.#primary_key_ident)
-                                .execute(&pool.pool)
-                                .await?;
-                            Ok(self.#primary_key_ident as i64)
+                            #krate::__pakem_if_any_fallback! {
+                                #krate::sqlx::query(#sql_update_other)
+                                    #(#update_bindings)*
+                                    .bind(self.#primary_key_ident)
+                                    .execute(&pool.pool)
+                                    .await?;
+                                return Ok(self.#primary_key_ident as i64);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                         #krate::database::connection::DatabaseKind::MySql => {
                             #krate::__pakem_if_mysql! {
                                 if let Some(ref mysql_pool) = pool.mysql_pool {
-                                    #krate::sqlx::query(#sql_update_mysql)
-                                        #(#update_bindings)*
-                                        .bind(self.#primary_key_ident)
+                                    let mut args = #krate::sqlx::mysql::MySqlArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::mysql::MySql>(
+                                        &mut args,
+                                        &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                    )?;
+                                    #krate::sqlx::query_with(#sql_update_mysql, args)
                                         .execute(mysql_pool)
                                         .await?;
                                     return Ok(self.#primary_key_ident as i64);
                                 }
                             }
-                            #krate::sqlx::query(#sql_update_mysql)
-                                #(#update_bindings)*
-                                .bind(self.#primary_key_ident)
-                                .execute(&pool.pool)
-                                .await?;
-                            Ok(self.#primary_key_ident as i64)
+                            #krate::__pakem_if_any_fallback! {
+                                #krate::sqlx::query(#sql_update_mysql)
+                                    #(#update_bindings)*
+                                    .bind(self.#primary_key_ident)
+                                    .execute(&pool.pool)
+                                    .await?;
+                                return Ok(self.#primary_key_ident as i64);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
-                            #krate::sqlx::query(#sql_update_mssql)
-                                #(#update_bindings)*
-                                .bind(self.#primary_key_ident)
-                                .execute(&pool.pool)
-                                .await?;
-                            Ok(self.#primary_key_ident as i64)
+                            #krate::__pakem_if_any_fallback! {
+                                #krate::sqlx::query(#sql_update_mssql)
+                                    #(#update_bindings)*
+                                    .bind(self.#primary_key_ident)
+                                    .execute(&pool.pool)
+                                    .await?;
+                                return Ok(self.#primary_key_ident as i64);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                     }
                 } else {
@@ -932,65 +1022,97 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                         #krate::database::connection::DatabaseKind::Postgres => {
                             #krate::__pakem_if_postgres! {
                                 if let Some(ref pg_pool) = pool.pg_pool {
-                                    let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
-                                        #(#insert_bindings_pg)*
+                                    let mut args = #krate::sqlx::postgres::PgArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::postgres::Postgres>(
+                                        &mut args,
+                                        &[#(#insert_field_refs),*],
+                                    )?;
+                                    let row: (i64,) = #krate::sqlx::query_as_with(#sql_insert_pg, args)
                                         .fetch_one(pg_pool)
                                         .await?;
                                     return Ok(row.0);
                                 }
                             }
-                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
-                                #(#insert_bindings_pg)*
-                                .fetch_one(&pool.pool)
-                                .await?;
-                            Ok(row.0)
+                            #krate::__pakem_if_any_fallback! {
+                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
+                                    #(#insert_bindings_pg)*
+                                    .fetch_one(&pool.pool)
+                                    .await?;
+                                return Ok(row.0);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                         #krate::database::connection::DatabaseKind::Sqlite => {
                             #krate::__pakem_if_sqlite! {
                                 if let Some(ref sqlite_pool) = pool.sqlite_pool {
-                                    let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
-                                        #(#insert_bindings_other)*
+                                    let mut args = #krate::sqlx::sqlite::SqliteArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::sqlite::Sqlite>(
+                                        &mut args,
+                                        &[#(#insert_field_refs),*],
+                                    )?;
+                                    let row: (i64,) = #krate::sqlx::query_as_with(#sql_insert_sqlite, args)
                                         .fetch_one(sqlite_pool)
                                         .await?;
                                     return Ok(row.0);
                                 }
                             }
-                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
-                                #(#insert_bindings_other)*
-                                .fetch_one(&pool.pool)
-                                .await?;
-                            Ok(row.0)
+                            #krate::__pakem_if_any_fallback! {
+                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
+                                    #(#insert_bindings_other)*
+                                    .fetch_one(&pool.pool)
+                                    .await?;
+                                return Ok(row.0);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                         #krate::database::connection::DatabaseKind::MySql => {
                             #krate::__pakem_if_mysql! {
                                 if let Some(ref mysql_pool) = pool.mysql_pool {
-                                    let res = #krate::sqlx::query(#sql_insert_mysql)
-                                        #(#insert_bindings_other)*
+                                    let mut args = #krate::sqlx::mysql::MySqlArguments::default();
+                                    #krate::database::row_decoder::bind_model_fields_to_native::<#krate::sqlx::mysql::MySql>(
+                                        &mut args,
+                                        &[#(#insert_field_refs),*],
+                                    )?;
+                                    let res = #krate::sqlx::query_with(#sql_insert_mysql, args)
                                         .execute(mysql_pool)
                                         .await?;
                                     return Ok(res.last_insert_id() as i64);
                                 }
                             }
-                            let mut conn = pool.pool.acquire().await?;
-                            let result = #krate::sqlx::query(#sql_insert_mysql)
-                                #(#insert_bindings_other)*
-                                .execute(&mut *conn)
-                                .await?;
-                            if let Some(inserted_id) = result.last_insert_id() {
-                                Ok(inserted_id)
-                            } else {
-                                let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
-                                    .fetch_one(&mut *conn)
+                            #krate::__pakem_if_any_fallback! {
+                                let mut conn = pool.pool.acquire().await?;
+                                let result = #krate::sqlx::query(#sql_insert_mysql)
+                                    #(#insert_bindings_other)*
+                                    .execute(&mut *conn)
                                     .await?;
-                                Ok(row.0)
+                                if let Some(inserted_id) = result.last_insert_id() {
+                                    return Ok(inserted_id);
+                                } else {
+                                    let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
+                                        .fetch_one(&mut *conn)
+                                        .await?;
+                                    return Ok(row.0);
+                                }
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
                             }
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
-                            let row: (i64,) = #krate::sqlx::query_as(#sql_insert_mssql)
-                                #(#insert_bindings_other)*
-                                .fetch_one(&pool.pool)
-                                .await?;
-                            Ok(row.0)
+                            #krate::__pakem_if_any_fallback! {
+                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_mssql)
+                                    #(#insert_bindings_other)*
+                                    .fetch_one(&pool.pool)
+                                    .await?;
+                                return Ok(row.0);
+                            }
+                            #krate::__pakem_if_not_any_fallback! {
+                                Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                            }
                         }
                     }
                 }
@@ -1008,11 +1130,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 return Ok(res.rows_affected() > 0);
                             }
                         }
-                        let res = #krate::sqlx::query(#sql_delete_pg)
-                            .bind(id)
-                            .execute(&pool.pool)
-                            .await?;
-                        Ok(res.rows_affected() > 0)
+                        #krate::__pakem_if_any_fallback! {
+                            let res = #krate::sqlx::query(#sql_delete_pg)
+                                .bind(id)
+                                .execute(&pool.pool)
+                                .await?;
+                            return Ok(res.rows_affected() > 0);
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Sqlite => {
                         #krate::__pakem_if_sqlite! {
@@ -1024,11 +1151,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 return Ok(res.rows_affected() > 0);
                             }
                         }
-                        let res = #krate::sqlx::query(#sql_delete_other)
-                            .bind(id)
-                            .execute(&pool.pool)
-                            .await?;
-                        Ok(res.rows_affected() > 0)
+                        #krate::__pakem_if_any_fallback! {
+                            let res = #krate::sqlx::query(#sql_delete_other)
+                                .bind(id)
+                                .execute(&pool.pool)
+                                .await?;
+                            return Ok(res.rows_affected() > 0);
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::MySql => {
                         #krate::__pakem_if_mysql! {
@@ -1040,18 +1172,28 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 return Ok(res.rows_affected() > 0);
                             }
                         }
-                        let res = #krate::sqlx::query(#sql_delete_mysql)
-                            .bind(id)
-                            .execute(&pool.pool)
-                            .await?;
-                        Ok(res.rows_affected() > 0)
+                        #krate::__pakem_if_any_fallback! {
+                            let res = #krate::sqlx::query(#sql_delete_mysql)
+                                .bind(id)
+                                .execute(&pool.pool)
+                                .await?;
+                            return Ok(res.rows_affected() > 0);
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                     #krate::database::connection::DatabaseKind::Mssql => {
-                        let res = #krate::sqlx::query(#sql_delete_mssql)
-                            .bind(id)
-                            .execute(&pool.pool)
-                            .await?;
-                        Ok(res.rows_affected() > 0)
+                        #krate::__pakem_if_any_fallback! {
+                            let res = #krate::sqlx::query(#sql_delete_mssql)
+                                .bind(id)
+                                .execute(&pool.pool)
+                                .await?;
+                            return Ok(res.rows_affected() > 0);
+                        }
+                        #krate::__pakem_if_not_any_fallback! {
+                            Err(#krate::database::connection::DatabasePool::no_native_pool_err(pool.kind))
+                        }
                     }
                 }
             }
@@ -1233,10 +1375,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
         }
 
-        #[automatically_derived]
-        impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::any::AnyRow> for #name {
-            fn from_row(row: &'r #krate::sqlx::any::AnyRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
-                <Self as #krate::database::model::Model>::from_any_row(row)
+        #krate::__pakem_if_any_fallback! {
+            #[automatically_derived]
+            impl<'r> #krate::sqlx::FromRow<'r, #krate::sqlx::any::AnyRow> for #name {
+                fn from_row(row: &'r #krate::sqlx::any::AnyRow) -> ::std::result::Result<Self, #krate::__private::sqlx::Error> {
+                    <Self as #krate::database::model::Model>::from_any_row(row)
+                }
             }
         }
 

@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.3.2] - 2026-12-11
+
+### ✨ Pemetaan Tipe Rust Lengkap & Feature Gate `any-fallback` (Phase 8)
+- **Dukungan Tipe Field Lengkap (`#[derive(PakemModel)]`)**:
+  - Memetakan `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, `serde_json::Value` (beserta varian `Option<...>`) ke dekoder lenient per backend (`try_get_*_lenient`) dan helper bind `ToModelBind` pada `save()`.
+- **Feature Gate `any-fallback`**:
+  - `from_any_row`, `impl FromRow<AnyRow>`, dan fallback `&pool.pool` kini dipagari `#krate::__pakem_if_any_fallback!` sehingga `pakem-orm` tanpa `any-fallback` dapat dikompilasi murni dengan pool native.
+
+---
+
 ## [1.3.1] - 2026-12-11
 
 ### 🐛 Perbaikan Decoder Native MySQL / PostgreSQL / SQLite (Issue #1)
