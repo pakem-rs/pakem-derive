@@ -614,7 +614,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         } else {
             let idx = eager_idx_pg;
             eager_idx_pg += 1;
-            quote! { #ident: row.try_get(#idx)? }
+            quote! { #ident: #krate::database::row_decoder::try_get_tokio_pg_field(row, #idx)? }
         }
     }).collect();
     let _positional_fields = &positional_fields;
@@ -676,9 +676,9 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
     let lenient_mysql_fields = &build_lenient_fields("mysql_");
     let lenient_pg_fields = &build_lenient_fields("pg_");
     let lenient_sqlite_fields = &build_lenient_fields("sqlite_");
-    let update_bindings = &update_bindings;
-    let insert_bindings_pg = &insert_bindings_pg;
-    let insert_bindings_other = &insert_bindings_other;
+    let _update_bindings = &update_bindings;
+    let _insert_bindings_pg = &insert_bindings_pg;
+    let _insert_bindings_other = &insert_bindings_other;
 
     // ── Typed Column<Self, T> constants ───────────────────────────────────────
     let typed_col_consts = field_metas.iter().map(|(col_name, ident, ty, _)| {
@@ -940,9 +940,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 }
                             }
                             #krate::__pakem_if_any_fallback! {
-                                #krate::sqlx::query(#sql_update_pg)
-                                    #(#update_bindings)*
-                                    .bind(self.#primary_key_ident)
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                )?;
+                                #krate::sqlx::query_with::<#krate::sqlx::Any, _>(#sql_update_pg, args)
                                     .execute(&pool.pool)
                                     .await?;
                                 return Ok(self.#primary_key_ident as i64);
@@ -966,9 +969,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 }
                             }
                             #krate::__pakem_if_any_fallback! {
-                                #krate::sqlx::query(#sql_update_other)
-                                    #(#update_bindings)*
-                                    .bind(self.#primary_key_ident)
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                )?;
+                                #krate::sqlx::query_with::<#krate::sqlx::Any, _>(#sql_update_other, args)
                                     .execute(&pool.pool)
                                     .await?;
                                 return Ok(self.#primary_key_ident as i64);
@@ -992,9 +998,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 }
                             }
                             #krate::__pakem_if_any_fallback! {
-                                #krate::sqlx::query(#sql_update_mysql)
-                                    #(#update_bindings)*
-                                    .bind(self.#primary_key_ident)
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                )?;
+                                #krate::sqlx::query_with::<#krate::sqlx::Any, _>(#sql_update_mysql, args)
                                     .execute(&pool.pool)
                                     .await?;
                                 return Ok(self.#primary_key_ident as i64);
@@ -1005,9 +1014,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
                             #krate::__pakem_if_any_fallback! {
-                                #krate::sqlx::query(#sql_update_mssql)
-                                    #(#update_bindings)*
-                                    .bind(self.#primary_key_ident)
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                                )?;
+                                #krate::sqlx::query_with::<#krate::sqlx::Any, _>(#sql_update_mssql, args)
                                     .execute(&pool.pool)
                                     .await?;
                                 return Ok(self.#primary_key_ident as i64);
@@ -1034,8 +1046,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 }
                             }
                             #krate::__pakem_if_any_fallback! {
-                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_pg)
-                                    #(#insert_bindings_pg)*
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#insert_field_refs),*],
+                                )?;
+                                let row: (i64,) = #krate::sqlx::query_as_with::<#krate::sqlx::Any, _, _>(#sql_insert_pg, args)
                                     .fetch_one(&pool.pool)
                                     .await?;
                                 return Ok(row.0);
@@ -1059,8 +1075,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                                 }
                             }
                             #krate::__pakem_if_any_fallback! {
-                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_sqlite)
-                                    #(#insert_bindings_other)*
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#insert_field_refs),*],
+                                )?;
+                                let row: (i64,) = #krate::sqlx::query_as_with::<#krate::sqlx::Any, _, _>(#sql_insert_sqlite, args)
                                     .fetch_one(&pool.pool)
                                     .await?;
                                 return Ok(row.0);
@@ -1085,14 +1105,18 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                             }
                             #krate::__pakem_if_any_fallback! {
                                 let mut conn = pool.pool.acquire().await?;
-                                let result = #krate::sqlx::query(#sql_insert_mysql)
-                                    #(#insert_bindings_other)*
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#insert_field_refs),*],
+                                )?;
+                                let result = #krate::sqlx::query_with::<#krate::sqlx::Any, _>(#sql_insert_mysql, args)
                                     .execute(&mut *conn)
                                     .await?;
                                 if let Some(inserted_id) = result.last_insert_id() {
                                     return Ok(inserted_id);
                                 } else {
-                                    let row: (i64,) = #krate::sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
+                                    let row: (i64,) = #krate::sqlx::query_as::<#krate::sqlx::Any, _>("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
                                         .fetch_one(&mut *conn)
                                         .await?;
                                     return Ok(row.0);
@@ -1104,8 +1128,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                         }
                         #krate::database::connection::DatabaseKind::Mssql => {
                             #krate::__pakem_if_any_fallback! {
-                                let row: (i64,) = #krate::sqlx::query_as(#sql_insert_mssql)
-                                    #(#insert_bindings_other)*
+                                let mut args = #krate::sqlx::any::AnyArguments::default();
+                                #krate::database::row_decoder::bind_model_fields_to_any(
+                                    &mut args,
+                                    &[#(#insert_field_refs),*],
+                                )?;
+                                let row: (i64,) = #krate::sqlx::query_as_with::<#krate::sqlx::Any, _, _>(#sql_insert_mssql, args)
                                     .fetch_one(&pool.pool)
                                     .await?;
                                 return Ok(row.0);

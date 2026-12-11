@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.3.3] - 2026-12-12
+
+### 🐛 Perbaikan Kompilasi `--all-features` (`pg-fast` & `any-fallback`)
+- **`from_tokio_pg_row` (`pg-fast`)**: Memakai `row_decoder::try_get_tokio_pg_field(row, idx)` agar field bertipe `u64`, `NaiveDate`, `NaiveDateTime`, `Decimal`, dan `serde_json::Value` (beserta `Option<...>`) dapat dikompilasi dan didekode di atas `tokio_postgres::Row`.
+- **Cabang `any-fallback` pada `save()`**: Memakai `query_with::<sqlx::Any, _>` + `row_decoder::bind_model_fields_to_any` agar model bertipe `NaiveDate`/`Decimal`/`serde_json::Value`/`u64` tidak gagal pada `Encode<Any>` / `Type<Any>` maupun inferensi `MySql` vs `Any`.
+
+---
+
 ## [1.3.2] - 2026-12-11
 
 ### ✨ Pemetaan Tipe Rust Lengkap & Feature Gate `any-fallback` (Phase 8)
