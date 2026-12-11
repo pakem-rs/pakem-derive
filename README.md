@@ -21,7 +21,7 @@
 1. **`#[derive(PakemModel)]`**:
    - Membangkitkan implementasi trait `Model` secara otomatis beserta fungsi CRUD statis & instance: `find()`, `all()`, `create()`, `save()`, `delete()`, `query()`, `native()`, `paginate()`, `factory()`.
    - Menghasilkan **Typed Column Constants** (`User::ID`, `User::EMAIL`, `Pegawai::KD_PEGAWAI`) untuk compile-time query safety, termasuk `.cast("VARCHAR(50)")`, `.eq(...)`, `.like(...)`, `.asc()`, `.desc()`.
-   - Menghasilkan **`FromRow` lenient** untuk `AnyRow`, `SqliteRow`, `PgRow`, `MySqlRow`, serta **`FromMssqlRow`** (saat fitur `mssql` aktif) — mendukung kolom nullable, konversi numerik/teks longgar, dan kolom biner `Vec<u8>` / `Option<Vec<u8>>` (**tanpa** perlu menambahkan `FromRow` di `#[derive(...)]`).
+   - Menghasilkan **`FromRow` lenient** untuk `SqliteRow`, `PgRow` (`postgres` & `pg-fast` via `FromTokioPgField`), `MySqlRow` (mendukung penuh `DATE`, `TIME`, `DATETIME`, `TIMESTAMP`, `BIGINT UNSIGNED`, `DECIMAL`), `FromMssqlRow` (fitur `mssql`), serta opt-in `AnyRow` (`any-fallback`) — mendukung tipe `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, `serde_json::Value`, dan `Vec<u8>` / `Option<Vec<u8>>` (**tanpa** perlu menambahkan `FromRow` di `#[derive(...)]`).
    - Mendukung atribut **`#[pakem(lazy)]`** (atau `#[lazy]`) untuk mengecualikan kolom BLOB/gambar besar dari `SELECT` bawaan (`SELECT_COLUMNS` & `LAZY_COLUMNS`) agar hanya dimuat saat dibutuhkan lewat `.value(Col)` atau `.blob_len(Col)`.
    - Mendukung kustomisasi tabel (`#[pakem(table = "dbo.pegawai", crate = "::pakem_orm")]` atau `#[table("nama_tabel")]`), primary key kustom (`#[primary_key]`), Smart Soft Deletes (`deleted_at: Option<String>`), serta relasi `has_many!`, `has_one!`, `belongs_to!`, `belongs_to_many!`.
 
@@ -37,8 +37,8 @@ Tambahkan dependensi ke berkas `Cargo.toml` Anda:
 
 ```toml
 [dependencies]
-pakem-derive = "1.3.0"
-pakem-orm = "0.4.0"
+pakem-derive = "1.3.3"
+pakem-orm = "0.5.4"
 serde = { version = "1", features = ["derive"] }
 ```
 
