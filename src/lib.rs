@@ -2,6 +2,142 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, Attribute, ItemStruct, LitStr, Result};
 
+mod controller;
+mod filter;
+mod middleware_provider;
+mod request;
+mod resource;
+mod service;
+
+/// Attribute macro untuk fungsi middleware bersih (`pub async fn nama(ctx: Ctx) -> Next`).
+#[proc_macro_attribute]
+pub fn middleware(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match middleware_provider::expand_middleware(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Attribute macro untuk provider aplikasi (`register` & `boot`).
+#[proc_macro_attribute]
+pub fn provider(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match middleware_provider::expand_provider(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Attribute macro untuk service stateless (`#[service]`).
+#[proc_macro_attribute]
+pub fn service(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match service::expand_service(attr.into(), item.into(), "service") {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Attribute macro untuk repository stateless (`#[repository]`).
+#[proc_macro_attribute]
+pub fn repository(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match service::expand_service(attr.into(), item.into(), "repository") {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Attribute macro untuk membungkus fungsi async dalam transaksi ACID ambient (`#[transactional]`).
+#[proc_macro_attribute]
+pub fn transactional(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match service::expand_transactional_standalone(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Attribute macro untuk mencatat jejak audit setelah fungsi async berhasil (`#[audit("...")]`).
+#[proc_macro_attribute]
+pub fn audit(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match service::expand_audit_standalone(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+#[proc_macro_attribute]
+pub fn filter(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match filter::expand_filter(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+/// Derive macro untuk membentuk JSON resource (`IntoReply` + opsional `From<Model>`).
+#[proc_macro_derive(Resource, attributes(resource))]
+pub fn resource_derive(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::DeriveInput);
+    match resource::expand_resource(&input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+#[proc_macro_attribute]
+pub fn request(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match request::expand_request(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+#[proc_macro_attribute]
+pub fn rules(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let ts = proc_macro2::TokenStream::from(item);
+    syn::Error::new_spanned(
+        ts,
+        "atribut rules hanya berlaku pada field di dalam struct yang diberi #[request]",
+    )
+    .into_compile_error()
+    .into()
+}
+
+#[proc_macro_attribute]
+pub fn label(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let ts = proc_macro2::TokenStream::from(item);
+    syn::Error::new_spanned(
+        ts,
+        "atribut label hanya berlaku pada field di dalam struct yang diberi #[request]",
+    )
+    .into_compile_error()
+    .into()
+}
+
+/// Attribute macro untuk mengubah `impl MyController` menjadi handler Axum, `routes()`,
+/// dan penemuan otomatis berbasis `inventory`.
+#[proc_macro_attribute]
+pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match controller::expand_controller(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
+
+macro_rules! route_attr_outside_controller {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[proc_macro_attribute]
+            pub fn $name(_attr: TokenStream, item: TokenStream) -> TokenStream {
+                let ts = proc_macro2::TokenStream::from(item);
+                syn::Error::new_spanned(
+                    ts,
+                    concat!("atribut ", stringify!($name), " hanya berlaku di dalam impl yang diberi #[controller]"),
+                )
+                .into_compile_error()
+                .into()
+            }
+        )*
+    };
+}
+
+route_attr_outside_controller!(get, post, put, patch, delete, authorize, can);
+
 /// Attribute macro untuk mendeklarasikan Validasi Form dengan gaya yang lebih manusiawi.
 /// Contoh:
 /// ```rust,ignore
@@ -261,6 +397,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
     // Ambil nama tabel dari atribut #[table("...")] atau #[pakem(table = "...", naming = "...", crate = "...")]
     let mut explicit_table: Option<String> = None;
+    let mut explicit_route_key: Option<String> = None;
     let mut snake_plural_naming = false;
     let mut krate: syn::Path = syn::parse_quote!(::pakem);
 
@@ -301,9 +438,16 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                     let s: LitStr = value.parse()?;
                     krate = s.parse::<syn::Path>()?;
                     Ok(())
+                } else if meta.path.is_ident("route_key") {
+                    let value = meta.value()?;
+                    let s: LitStr = value.parse()?;
+                    let val = s.value();
+                    validate_sql_ident(&val, s.span(), "route_key")?;
+                    explicit_route_key = Some(val);
+                    Ok(())
                 } else {
                     Err(meta.error(
-                        "atribut #[pakem(...)] tidak dikenal; gunakan: table = \"...\", naming = \"snake_plural\", atau crate = \"...\"",
+                        "atribut #[pakem(...)] tidak dikenal; gunakan: table = \"...\", naming = \"snake_plural\", route_key = \"...\", atau crate = \"...\"",
                     ))
                 }
             })?;
@@ -1440,7 +1584,74 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         }
     };
 
-    Ok(expanded)
+    let is_pakem_crate = krate
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "pakem");
+
+    let phase9_impls = if is_pakem_crate {
+        let route_lookup = if let Some(ref rk) = explicit_route_key {
+            quote! {
+                <Self as #krate::database::model::Model>::query(ctx.db())
+                    .where_eq(#rk, raw)
+                    .first()
+                    .await
+                    .map_err(#krate::__private::AppError::DatabaseError)?
+            }
+        } else {
+            let pk_col = primary_key_field.clone();
+            quote! {
+                let id_val = raw.parse::<i64>().map_err(|_| {
+                    #krate::__private::AppError::BadRequest(
+                        ::std::string::String::from(concat!(
+                            "Parameter rute tidak valid untuk ",
+                            stringify!(#name)
+                        ))
+                    )
+                })?;
+                <Self as #krate::database::model::Model>::query(ctx.db())
+                    .where_eq(#pk_col, id_val)
+                    .first()
+                    .await
+                    .map_err(#krate::__private::AppError::DatabaseError)?
+            }
+        };
+
+        quote! {
+            #[automatically_derived]
+            impl #krate::__private::IntoReply for #name {
+                fn into_reply(self) -> #krate::__private::Reply {
+                    #krate::__private::reply_data(self)
+                }
+            }
+
+            #[automatically_derived]
+            impl #krate::__private::FromRoute for #name {
+                async fn from_route(
+                    _name: &str,
+                    raw: &str,
+                    ctx: &#krate::__private::Ctx,
+                ) -> ::std::result::Result<Self, #krate::__private::AppError> {
+                    let found = { #route_lookup };
+                    found.ok_or_else(|| {
+                        #krate::__private::AppError::NotFound(
+                            ::std::string::String::from(concat!(
+                                stringify!(#name),
+                                " tidak ditemukan"
+                            ))
+                        )
+                    })
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
+    Ok(quote! {
+        #expanded
+        #phase9_impls
+    })
 }
 
 #[cfg(test)]

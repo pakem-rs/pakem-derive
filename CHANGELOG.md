@@ -6,6 +6,25 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.4.0] - 2026-12-12
+
+### ✨ Phase 9 — Clean Controller, Request Rules, Filter, Service & Middleware Macros
+- **Controller & Route Macros (`#[controller]`, `#[get]`, `#[post]`, `#[put]`, `#[delete]`, `#[patch]`)**:
+  - Menghasilkan handler Axum dengan extractor tunggal `Ctx`, auto-discovery `inventory`, serta pembungkusan ekspresi akhir ke `IntoReply` tanpa boilerplate `req: Request` maupun `PakemResult`.
+  - Mendukung route-model binding lewat parameter (mis. `post: Post` untuk `{post}`), `#[authorize("izin")]` sebelum query binding (HTTP 403), dan `#[can("aksi", param)]` setelah binding.
+- **Validasi Deklaratif (`#[request]` & `#[rules("...")]`)**:
+  - Mendukung aturan gaya Laravel (`required`, `nullable`, `min`, `max`, `email`, `url`, `confirmed`, `in:...`, serta aturan async `unique:tabel,kolom` dan `exists:tabel,kolom`) dengan pesan berbahasa Indonesia.
+- **Filter Query & Resource (`#[filter]` & `#[derive(Resource)]`)**:
+  - Parsing query URL aman berbasis daftar putih kolom (`eq`, `like`, `between`, `sort`) dan serialisasi resource.
+- **Service, Repository, Transaksi & Audit (`#[service]`, `#[repository]`, `#[transactional]`, `#[audit]`)**:
+  - Mendukung eksekusi komponen stateless dengan konteks ambient, transaksi otomatis (commit/rollback/savepoint), dan jejak audit.
+- **Middleware & Provider (`#[middleware]`, `#[provider]`)**:
+  - Mendukung middleware dan boot provider sebagai fungsi `async fn` biasa.
+- **Pesan Error Ramah Pengguna**:
+  - Seluruh pelanggaran kontrak macro mengeluarkan `syn::Error::new_spanned` berbahasa Indonesia dan diuji dengan `trybuild` serta `macrotest`.
+
+---
+
 ## [1.3.3] - 2026-12-12
 
 ### 🐛 Perbaikan Kompilasi `--all-features` (`pg-fast` & `any-fallback`)

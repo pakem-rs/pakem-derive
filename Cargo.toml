@@ -1,6 +1,6 @@
 [package]
 name = "pakem-derive"
-version = "1.3.3"
+version = "1.4.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Procedural macros for Pakem Framework (PakemModel ORM derive, declarative form validation, and routing)"
@@ -15,6 +15,7 @@ categories = ["development-tools::procedural-macro-helpers"]
 proc-macro = true
 
 [dependencies]
-syn = { version = "2.0", features = ["full"] }
+syn = { version = "2.0", features = ["full", "visit-mut"] }
 quote = "1.0"
 proc-macro2 = "1.0"
+regex = "1"
