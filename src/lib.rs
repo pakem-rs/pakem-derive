@@ -8,6 +8,17 @@ mod middleware_provider;
 mod request;
 mod resource;
 mod service;
+mod view_composer;
+
+/// Attribute macro untuk mendaftarkan view composer dengan glob terkompilasi, memoization per-request,
+/// serta cache TTL opsional.
+#[proc_macro_attribute]
+pub fn view_composer(attr: TokenStream, item: TokenStream) -> TokenStream {
+    match view_composer::expand_view_composer(attr.into(), item.into()) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.into_compile_error().into(),
+    }
+}
 
 /// Attribute macro untuk fungsi middleware bersih (`pub async fn nama(ctx: Ctx) -> Next`).
 #[proc_macro_attribute]
@@ -111,6 +122,12 @@ pub fn label(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Attribute macro untuk mengubah `impl MyController` menjadi handler Axum, `routes()`,
 /// dan penemuan otomatis berbasis `inventory`.
+///
+/// Batas tanggung jawab otorisasi (*Single Source of Truth*):
+/// - `#[controller]` + `#[authorize("perm.key")]`: menegakkan RBAC level route.
+/// - `#[request]` + `#[authorize]`: dicadangkan untuk pemeriksaan policy kepemilikan/resource.
+/// - `#[public]`: menandai endpoint mutasi (`POST`/`PUT`/`PATCH`/`DELETE`) sengaja terbuka
+///   saat feature `strict-auth` diaktifkan.
 #[proc_macro_attribute]
 pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
     match controller::expand_controller(attr.into(), item.into()) {
@@ -134,6 +151,30 @@ macro_rules! route_attr_outside_controller {
             }
         )*
     };
+}
+
+/// Attribute macro untuk menandai handler mutasi (`#[post]`, `#[put]`, `#[patch]`, `#[delete]`)
+/// di dalam `#[controller]` sebagai endpoint publik saat `strict-auth` aktif.
+///
+/// ```compile_fail
+/// // Saat `strict-auth` aktif, `#[post]` tanpa `#[authorize]`, `#[can]`, atau `#[public]` gagal dikompilasi.
+/// use pakem_derive::{controller, post};
+/// struct UnsafeCtrl;
+/// #[controller("/unsafe")]
+/// impl UnsafeCtrl {
+///     #[post("/")]
+///     pub async fn create() {}
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn public(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let ts = proc_macro2::TokenStream::from(item);
+    syn::Error::new_spanned(
+        ts,
+        "atribut public hanya berlaku di dalam impl yang diberi #[controller]",
+    )
+    .into_compile_error()
+    .into()
 }
 
 route_attr_outside_controller!(get, post, put, patch, delete, authorize, can);
@@ -901,6 +942,9 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
 
             async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, #krate::__private::sqlx::Error> {
+                if let Some(tx) = #krate::database::ambient::current_tx() {
+                    return tx.model_find::<Self>(#sql_find_sqlite, #sql_find_pg, #sql_find_mysql, id).await;
+                }
                 match pool.kind {
                     #krate::database::connection::DatabaseKind::Postgres => {
                         #krate::__pakem_if_postgres! {
@@ -1067,6 +1111,25 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
 
             /// Simpan record ke database. Jika record memiliki ID > 0, lakukan UPDATE. Jika ID == 0, lakukan INSERT.
             async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
+                if let Some(tx) = #krate::database::ambient::current_tx() {
+                    #krate::database::ambient::warn_if_ambient_tx_write("Model::save");
+                    if self.#primary_key_ident > 0 {
+                        tx.model_update_binds(
+                            #sql_update_other,
+                            #sql_update_pg,
+                            #sql_update_mysql,
+                            &[#(#update_field_refs,)* &(self.#primary_key_ident as i64) as &dyn #krate::database::row_decoder::ToModelBind],
+                        ).await?;
+                        return Ok(self.#primary_key_ident as i64);
+                    } else {
+                        return tx.model_insert_binds(
+                            #sql_insert_sqlite,
+                            #sql_insert_pg,
+                            #sql_insert_mysql,
+                            &[#(#insert_field_refs),*],
+                        ).await;
+                    }
+                }
                 if self.#primary_key_ident > 0 {
                     match pool.kind {
                         #krate::database::connection::DatabaseKind::Postgres => {
@@ -1291,6 +1354,10 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
             }
 
             async fn delete(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
+                if let Some(tx) = #krate::database::ambient::current_tx() {
+                    #krate::database::ambient::warn_if_ambient_tx_write("Model::delete");
+                    return tx.model_delete(#sql_delete_other, #sql_delete_pg, id).await;
+                }
                 match pool.kind {
                     #krate::database::connection::DatabaseKind::Postgres => {
                         #krate::__pakem_if_postgres! {

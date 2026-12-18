@@ -6,6 +6,21 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.5.0] - 2026-12-19
+
+### ✨ Phase 10b — `strict-auth`, `#[public]`, `#[view_composer]`, `Upload` Request & Ambient `Tx`
+- **Opt-In Compile-Time Auth (`strict-auth`, `#[public]`, `src/controller.rs`)**:
+  - Menambahkan feature `strict-auth` dan marker `#[public]`: saat aktif, setiap handler mutasi (`#[post]`, `#[put]`, `#[patch]`, `#[delete]`) di dalam `#[controller]` wajib memiliki `#[authorize(...)]`, `#[can(...)]`, atau `#[public]` (compile error yang menyebut nama controller & metode jika terlewat).
+  - Mendokumentasikan batas *Single Source of Truth* antara `#[controller]` RBAC dan `#[request]` policy kepemilikan.
+- **Macro `#[view_composer]` (`src/view_composer.rs`)**:
+  - Menambahkan attribute macro tipis untuk registrasi view composer berbasis `inventory` dengan dukungan `as = "..."`, `cache_secs = N`, dan `cache_key = "..."`.
+- **Integrasi `#[request]` untuk `Upload` & Model (`src/request.rs`)**:
+  - Mengenali field `Upload` / `Option<Upload>` (`max_kb`, delegasi ke `parse_multipart_from_ctx`, serta helper `store_image`), rule `image`/`max_kb`/`mimes`, dan opsi `#[request(model = ..., publishable)]` yang meng-generate `into_<model>`.
+- **Routing Transaksi Ambient di `PakemModel` (`src/lib.rs`)**:
+  - `Model::find`, `Model::save`, dan `Model::delete` otomatis melewati `current_tx()` ketika transaksi ambient aktif.
+
+---
+
 ## [1.4.0] - 2026-12-12
 
 ### ✨ Phase 9 — Clean Controller, Request Rules, Filter, Service & Middleware Macros

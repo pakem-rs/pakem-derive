@@ -424,6 +424,7 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
         let mut route_spec: Option<(Verb, RouteAttrArgs, proc_macro2::Span)> = None;
         let mut permissions: Vec<String> = Vec::new();
         let mut policy_checks: Vec<(String, Ident)> = Vec::new();
+        let mut is_public = false;
         let mut kept_attrs: Vec<Attribute> = Vec::new();
         let mut cfg_attrs: Vec<Attribute> = Vec::new();
 
@@ -448,6 +449,16 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
                 if ident == "can" {
                     let parsed: CanArgs = attr.parse_args()?;
                     policy_checks.push((parsed.ability, parsed.target));
+                    continue;
+                }
+                if ident == "public" {
+                    if !matches!(attr.meta, syn::Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(
+                            &attr,
+                            "#[public] tidak menerima argumen",
+                        ));
+                    }
+                    is_public = true;
                     continue;
                 }
                 if ident == "cfg" {
@@ -508,6 +519,26 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
                 }
             }
         };
+
+        #[cfg(feature = "strict-auth")]
+        if matches!(verb, Verb::Post | Verb::Put | Verb::Patch | Verb::Delete)
+            && permissions.is_empty()
+            && policy_checks.is_empty()
+            && !is_public
+        {
+            return Err(syn::Error::new(
+                route_span,
+                format!(
+                    "strict-auth: metode mutasi `{}::{}` ({} {}) wajib memiliki #[authorize(...)], #[can(...)], atau #[public]",
+                    ctrl_ident,
+                    method.sig.ident,
+                    verb.as_str(),
+                    route_args.path
+                ),
+            ));
+        }
+        #[cfg(not(feature = "strict-auth"))]
+        let _ = is_public;
 
         // Validate placeholders match parameter names
         let placeholders = extract_path_placeholders(&route_args.path);

@@ -44,6 +44,9 @@ const KNOWN_RULES: &[&str] = &[
     "nik",
     "npwp",
     "phone_id",
+    "image",
+    "max_kb",
+    "mimes",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,13 +178,66 @@ impl Parse for AuthorizeStructArgs {
     }
 }
 
-pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStream2> {
-    if !attr.is_empty() {
-        return Err(syn::Error::new_spanned(
-            attr,
-            "#[request] tidak menerima argumen",
-        ));
+#[derive(Default)]
+struct RequestStructArgs {
+    model: Option<Type>,
+    publishable: bool,
+}
+
+impl Parse for RequestStructArgs {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let mut out = Self::default();
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            if key == "model" {
+                input.parse::<Token![=]>()?;
+                out.model = Some(input.parse()?);
+            } else if key == "publishable" {
+                out.publishable = true;
+            } else {
+                return Err(syn::Error::new_spanned(
+                    key,
+                    "argumen #[request] hanya mendukung `model = NamaModel` dan `publishable`",
+                ));
+            }
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            } else {
+                break;
+            }
+        }
+        Ok(out)
     }
+}
+
+fn is_upload_type(ty: &Type) -> (bool, bool) {
+    let Type::Path(tp) = ty else {
+        return (false, false);
+    };
+    let Some(last) = tp.path.segments.last() else {
+        return (false, false);
+    };
+    if last.ident == "Upload" {
+        return (true, false);
+    }
+    if last.ident == "Option" {
+        if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+            if let Some(syn::GenericArgument::Type(Type::Path(inner))) = ab.args.first() {
+                if inner.path.segments.last().is_some_and(|s| s.ident == "Upload") {
+                    return (true, true);
+                }
+            }
+        }
+    }
+    (false, false)
+}
+
+pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStream2> {
+    let req_args: RequestStructArgs = if attr.is_empty() {
+        RequestStructArgs::default()
+    } else {
+        syn::parse2(attr)?
+    };
 
     let mut input_struct: ItemStruct = syn::parse2(item)?;
     if !input_struct.generics.params.is_empty() {
@@ -216,6 +272,8 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
     }
 
     let mut checks = Vec::new();
+    let mut upload_fields: Vec<(Ident, bool, Option<u64>)> = Vec::new();
+    let mut text_fields: Vec<(Ident, Type, bool)> = Vec::new();
 
     for f in &mut input_struct.fields {
         let Some(ref f_ident) = f.ident else {
@@ -223,6 +281,7 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
         };
         let f_name = f_ident.to_string();
         let (kind, is_opt) = classify_type(&f.ty);
+        let (is_upload, upload_is_opt) = is_upload_type(&f.ty);
 
         let mut custom_label: Option<String> = None;
         let mut rule_specs: Vec<RulesAttrInput> = Vec::new();
@@ -240,6 +299,35 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
             }
         }
         f.attrs = kept_field_attrs;
+
+        if is_upload {
+            let mut max_kb: Option<u64> = None;
+            for spec in &rule_specs {
+                for rule_token in spec.raw.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+                    let (rname, rarg) = match rule_token.split_once(':') {
+                        Some((k, v)) => (k.trim(), Some(v.trim())),
+                        None => (rule_token, None),
+                    };
+                    if !KNOWN_RULES.contains(&rname) {
+                        let sugg = suggest_rule(rname);
+                        return Err(syn::Error::new(
+                            spec.span,
+                            format!("aturan '{}' tidak dikenal, maksud Anda '{}'?", rname, sugg),
+                        ));
+                    }
+                    if rname == "max_kb" {
+                        let kb = rarg
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .ok_or_else(|| syn::Error::new(spec.span, "max_kb membutuhkan angka KB, misal max_kb:2048"))?;
+                        max_kb = Some(kb);
+                    }
+                }
+            }
+            upload_fields.push((f_ident.clone(), upload_is_opt, max_kb));
+            continue;
+        } else {
+            text_fields.push((f_ident.clone(), f.ty.clone(), is_opt));
+        }
 
         if rule_specs.is_empty() {
             continue;
@@ -771,9 +859,144 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
         }
     };
 
+    let extract_stmt = if upload_fields.is_empty() {
+        quote! {
+            let payload = ::pakem::__private::extract_request_body::<Self>(ctx).await?;
+        }
+    } else {
+        let mut limit_inserts = Vec::new();
+        let mut field_inits = Vec::new();
+        for (u_ident, u_opt, u_max_kb) in &upload_fields {
+            let u_name = u_ident.to_string();
+            if let Some(kb) = u_max_kb {
+                limit_inserts.push(quote! {
+                    __limits.insert(#u_name.to_string(), #kb);
+                });
+            }
+            if *u_opt {
+                field_inits.push(quote! {
+                    #u_ident: __mp.files.remove(#u_name),
+                });
+            } else {
+                field_inits.push(quote! {
+                    #u_ident: __mp.files.remove(#u_name).ok_or_else(|| {
+                        let mut __e = ::std::collections::HashMap::new();
+                        __e.insert(#u_name.to_string(), format!("Berkas '{}' wajib diunggah.", #u_name));
+                        ::pakem::__private::AppError::ValidationFields {
+                            message: "Validasi berkas gagal.".to_string(),
+                            errors: __e,
+                        }
+                    })?,
+                });
+            }
+        }
+        for (t_ident, _t_ty, t_opt) in &text_fields {
+            let t_name = t_ident.to_string();
+            if *t_opt {
+                field_inits.push(quote! {
+                    #t_ident: __mp.fields.get(#t_name).and_then(|s| {
+                        let tr = s.trim();
+                        if tr.is_empty() { None } else { tr.parse().ok() }
+                    }),
+                });
+            } else {
+                field_inits.push(quote! {
+                    #t_ident: __mp.fields.get(#t_name).cloned().unwrap_or_default().parse().unwrap_or_default(),
+                });
+            }
+        }
+        quote! {
+            let mut __limits = ::std::collections::HashMap::<String, u64>::new();
+            #(#limit_inserts)*
+            let mut __mp = ::pakem::__private::parse_multipart_from_ctx(ctx, &__limits).await?;
+            let payload = Self {
+                #(#field_inits)*
+            };
+        }
+    };
+
+    let store_image_impl = if let Some((first_u, is_opt_u, _)) = upload_fields.first() {
+        if *is_opt_u {
+            quote! {
+                impl #name {
+                    /// Simpan gambar yang diunggah secara atomik ke `<storage_root>/<prefix>/<uuidv7>.<ext>`.
+                    pub async fn store_image(&self, prefix: &str) -> ::core::result::Result<::core::option::Option<String>, ::pakem::__private::AppError> {
+                        match self.#first_u {
+                            ::core::option::Option::Some(ref u) => ::core::result::Result::Ok(::core::option::Option::Some(u.store_image(prefix).await?)),
+                            ::core::option::Option::None => ::core::result::Result::Ok(::core::option::Option::None),
+                        }
+                    }
+                }
+            }
+        } else {
+            quote! {
+                impl #name {
+                    /// Simpan gambar yang diunggah secara atomik ke `<storage_root>/<prefix>/<uuidv7>.<ext>`.
+                    pub async fn store_image(&self, prefix: &str) -> ::core::result::Result<String, ::pakem::__private::AppError> {
+                        self.#first_u.store_image(prefix).await
+                    }
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
+    let into_model_impl = if let Some(ref model_ty) = req_args.model {
+        let model_name_str = quote!(#model_ty).to_string();
+        let snake = model_name_str
+            .rsplit("::")
+            .next()
+            .unwrap_or("model")
+            .trim()
+            .to_lowercase();
+        let fn_ident = quote::format_ident!("into_{}", snake);
+        let assign_fields: Vec<_> = text_fields
+            .iter()
+            .map(|(id, _, _)| quote!(#id: self.#id))
+            .collect();
+        if req_args.publishable {
+            quote! {
+                impl #name {
+                    /// Konversi request menjadi model target dengan resolusi `published_at` murni.
+                    pub fn #fn_ident(
+                        self,
+                        action_type: &str,
+                        input_date: ::core::option::Option<chrono::NaiveDate>,
+                        today: chrono::NaiveDate,
+                    ) -> ::core::result::Result<#model_ty, ::pakem::__private::AppError> {
+                        let resolved = ::pakem::helpers::resolve_publish_date(action_type, input_date, today)?;
+                        ::core::result::Result::Ok(#model_ty {
+                            #(#assign_fields,)*
+                            published_at: resolved.map(|d| d.format("%Y-%m-%d").to_string()),
+                            ..::core::default::Default::default()
+                        })
+                    }
+                }
+            }
+        } else {
+            quote! {
+                impl #name {
+                    /// Konversi request menjadi model target.
+                    pub fn #fn_ident(self) -> #model_ty {
+                        #model_ty {
+                            #(#assign_fields,)*
+                            ..::core::default::Default::default()
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
         #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
         #input_struct
+
+        #store_image_impl
+        #into_model_impl
 
         #[automatically_derived]
         impl ::pakem::__private::Rules for #name {
@@ -792,7 +1015,7 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
         impl ::pakem::__private::FromContext for #name {
             async fn from_context(ctx: &::pakem::__private::Ctx) -> ::core::result::Result<Self, ::pakem::__private::AppError> {
                 #auth_check
-                let payload = ::pakem::__private::extract_request_body::<Self>(ctx).await?;
+                #extract_stmt
                 if let ::core::result::Result::Err(bag) = <Self as ::pakem::__private::Rules>::validate(&payload).await {
                     return ::core::result::Result::Err(
                         ::pakem::__private::validation_failure_error(ctx, bag, &payload).await
