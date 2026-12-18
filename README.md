@@ -29,6 +29,9 @@
    - Validasi form deklaratif dengan sintaks ekspresif ala Laravel: `#[rule("required|email|min:3|max:50")]`.
    - Mengubah aturan teks secara otomatis menjadi implementasi `validator::Validate` dan error pesan lokal tanpa konfigurasi manual yang berbelit-belit.
 
+3. **Controller, Request, View Composer & Service Macros (`#[controller]`, `#[request]`, `#[view_composer]`, `#[service]`, `#[transactional]`, `#[audit]`, `#[filter]`, `#[derive(Resource)]`)**:
+   - Mendukung `strict-auth` + `#[public]` (verifikasi compile-time handler mutasi), `#[view_composer("backend.*", cache_secs = N)]`, `Upload` / `Option<Upload>` di `#[request(model = ..., publishable)]`, dan routing transaksi ambient `current_tx()` otomatis pada `PakemModel`.
+
 ---
 
 ## 📦 Instalasi
@@ -37,8 +40,8 @@ Tambahkan dependensi ke berkas `Cargo.toml` Anda:
 
 ```toml
 [dependencies]
-pakem-derive = "1.3.3"
-pakem-orm = "0.5.4"
+pakem-derive = "1.5.0"
+pakem-orm = "0.7.0"
 serde = { version = "1", features = ["derive"] }
 ```
 
