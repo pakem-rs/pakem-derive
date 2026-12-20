@@ -412,6 +412,8 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
 
     let mut route_registrations = Vec::new();
     let mut wrapper_fns = Vec::new();
+    #[allow(unused_mut)]
+    let mut manifest_submissions: Vec<TokenStream2> = Vec::new();
     let mut seen_routes: HashMap<(Verb, String), Ident> = HashMap::new();
 
     for impl_item in &mut item_impl.items {
@@ -648,6 +650,62 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
         };
         let route_mw = &route_args.middleware;
 
+        #[cfg(feature = "manifest")]
+        {
+            let verb_str = verb.as_str();
+            let full_path = join_manifest_route_path(&prefix, &norm_subpath);
+            let route_name_str = route_args.name.as_deref().unwrap_or("");
+            let auth_str = if !permissions.is_empty() {
+                permissions.join(",")
+            } else if !policy_checks.is_empty() {
+                policy_checks
+                    .iter()
+                    .map(|(ab, _)| format!("policy:{ab}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            } else if is_public {
+                "public".to_string()
+            } else {
+                String::new()
+            };
+
+            let req_type_tokens = param_idents
+                .iter()
+                .zip(param_types.iter())
+                .find_map(|(p_ident, p_ty)| {
+                    let p_name = p_ident.to_string();
+                    if placeholder_set.contains(p_name.as_str()) {
+                        return None;
+                    }
+                    let ty_str = quote!(#p_ty).to_string().replace(' ', "");
+                    let short = ty_str.rsplit("::").next().unwrap_or(&ty_str);
+                    if matches!(short, "Ctx" | "Request" | "HttpRequest" | "AppState") {
+                        return None;
+                    }
+                    Some(quote!(::core::option::Option::Some(#short)))
+                })
+                .unwrap_or_else(|| quote!(::core::option::Option::None));
+
+            let mut all_mw: Vec<String> = ctrl_mw.clone();
+            all_mw.extend(route_mw.iter().cloned());
+
+            manifest_submissions.push(quote! {
+                #(#cfg_attrs)*
+                ::pakem::__private::inventory::submit! {
+                    ::pakem::__private::ManifestEntry::Route {
+                        method: #verb_str,
+                        path: #full_path,
+                        name: #route_name_str,
+                        controller: stringify!(#ctrl_ident),
+                        handler: stringify!(#method_ident),
+                        auth: #auth_str,
+                        middleware: &[#(#all_mw),*],
+                        request_type: #req_type_tokens,
+                    }
+                }
+            });
+        }
+
         route_registrations.push(quote! {
             #(#cfg_attrs)*
             let __pakem_routes = __pakem_routes.route(
@@ -688,7 +746,38 @@ pub fn expand_controller(attr: TokenStream2, item: TokenStream2) -> Result<Token
         ::pakem::__private::inventory::submit! {
             ::pakem::__private::RouteSet::new(stringify!(#ctrl_ident), #self_ty::routes)
         }
+
+        #(#manifest_submissions)*
     })
+}
+
+#[cfg(feature = "manifest")]
+fn join_manifest_route_path(prefix: &str, sub: &str) -> String {
+    let p = prefix.trim().trim_end_matches('/');
+    let s = sub.trim();
+    if p.is_empty() {
+        if s.is_empty() || s == "/" {
+            "/".to_string()
+        } else if s.starts_with('/') {
+            s.to_string()
+        } else {
+            format!("/{s}")
+        }
+    } else if s.is_empty() || s == "/" {
+        if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("/{p}")
+        }
+    } else {
+        let s_clean = s.trim_start_matches('/');
+        let p_clean = if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("/{p}")
+        };
+        format!("{p_clean}/{s_clean}")
+    }
 }
 
 fn validate_method_signature(method: &ImplItemFn) -> Result<()> {

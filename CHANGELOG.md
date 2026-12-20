@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.6.0] - 2026-12-21
+
+### ✨ Feature `manifest` — Zero-Alloc `ManifestEntry` Emission
+- **Feature `manifest` (`Cargo.toml`, `src/controller.rs`, `src/request.rs`, `src/view_composer.rs`)**:
+  - Menambahkan feature opt-in `manifest` agar `#[controller]`, `#[request]`, dan `#[view_composer]` mengirimkan deskriptor `'static` bebas alokasi heap (`ManifestEntry::Route`, `ManifestEntry::Request`, `ManifestEntry::Slot`) ke `inventory` untuk dibaca `pakem::manifest::build_manifest()`.
+
+---
+
 ## [1.5.0] - 2026-12-19
 
 ### ✨ Phase 10b — `strict-auth`, `#[public]`, `#[view_composer]`, `Upload` Request & Ambient `Tx`

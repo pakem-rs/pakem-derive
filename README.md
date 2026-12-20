@@ -40,7 +40,7 @@ Tambahkan dependensi ke berkas `Cargo.toml` Anda:
 
 ```toml
 [dependencies]
-pakem-derive = "1.5.0"
+pakem-derive = "1.6.0"
 pakem-orm = "0.7.0"
 serde = { version = "1", features = ["derive"] }
 ```

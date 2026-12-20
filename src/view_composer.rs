@@ -71,6 +71,21 @@ pub fn expand_view_composer(attr: TokenStream2, item: TokenStream2) -> Result<To
         None => quote!(::core::option::Option::None),
     };
 
+    #[cfg(feature = "manifest")]
+    let manifest_submit = quote! {
+        ::pakem::__private::inventory::submit! {
+            ::pakem::__private::ManifestEntry::Slot(::pakem::__private::SlotMeta {
+                id: #id_str,
+                kind: ::pakem::__private::SlotKind::ViewComposer,
+                description: #pattern,
+                example: "",
+                inputs: &[],
+            })
+        }
+    };
+    #[cfg(not(feature = "manifest"))]
+    let manifest_submit = quote!();
+
     Ok(quote! {
         #func
 
@@ -93,5 +108,7 @@ pub fn expand_view_composer(attr: TokenStream2, item: TokenStream2) -> Result<To
                 handler: #wrapper_ident,
             }
         }
+
+        #manifest_submit
     })
 }

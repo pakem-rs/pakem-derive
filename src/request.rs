@@ -274,6 +274,8 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
     let mut checks = Vec::new();
     let mut upload_fields: Vec<(Ident, bool, Option<u64>)> = Vec::new();
     let mut text_fields: Vec<(Ident, Type, bool)> = Vec::new();
+    #[cfg(feature = "manifest")]
+    let mut manifest_fields: Vec<TokenStream2> = Vec::new();
 
     for f in &mut input_struct.fields {
         let Some(ref f_ident) = f.ident else {
@@ -299,6 +301,31 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
             }
         }
         f.attrs = kept_field_attrs;
+
+        #[cfg(feature = "manifest")]
+        {
+            let rules_joined = rule_specs
+                .iter()
+                .map(|s| s.raw.as_str())
+                .collect::<Vec<_>>()
+                .join("|");
+            let label_str = custom_label.as_deref().unwrap_or("");
+            let is_required = rules_joined
+                .split('|')
+                .any(|r| r.trim() == "required")
+                || (!is_opt && !rules_joined.split('|').any(|r| r.trim() == "nullable"));
+            let ty_tok = manifest_input_type_tokens(&f.ty);
+            manifest_fields.push(quote! {
+                ::pakem::__private::InputMeta {
+                    name: #f_name,
+                    ty: #ty_tok,
+                    required: #is_required,
+                    rules: #rules_joined,
+                    label: #label_str,
+                    description: "",
+                }
+            });
+        }
 
         if is_upload {
             let mut max_kb: Option<u64> = None;
@@ -991,12 +1018,36 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
         quote!()
     };
 
+    #[cfg(feature = "manifest")]
+    let manifest_submit = {
+        let model_opt = match req_args.model {
+            Some(ref model_ty) => {
+                let model_name_str = quote!(#model_ty).to_string();
+                let clean = model_name_str.replace(' ', "");
+                quote!(::core::option::Option::Some(#clean))
+            }
+            None => quote!(::core::option::Option::None),
+        };
+        quote! {
+            ::pakem::__private::inventory::submit! {
+                ::pakem::__private::ManifestEntry::Request {
+                    type_name: stringify!(#name),
+                    model: #model_opt,
+                    fields: &[#(#manifest_fields),*],
+                }
+            }
+        }
+    };
+    #[cfg(not(feature = "manifest"))]
+    let manifest_submit = quote!();
+
     Ok(quote! {
         #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
         #input_struct
 
         #store_image_impl
         #into_model_impl
+        #manifest_submit
 
         #[automatically_derived]
         impl ::pakem::__private::Rules for #name {
@@ -1025,6 +1076,36 @@ pub fn expand_request(attr: TokenStream2, item: TokenStream2) -> Result<TokenStr
             }
         }
     })
+}
+
+#[cfg(feature = "manifest")]
+fn manifest_input_type_tokens(ty: &Type) -> TokenStream2 {
+    if let Type::Path(tp) = ty {
+        if let Some(seg) = tp.path.segments.last() {
+            if seg.ident == "Option" {
+                if let syn::PathArguments::AngleBracketed(ref args) = seg.arguments {
+                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
+                        return manifest_input_type_tokens(inner);
+                    }
+                }
+            }
+            let ident_str = seg.ident.to_string();
+            return match ident_str.as_str() {
+                "String" | "str" => quote!(::pakem::__private::InputType::Str),
+                "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32"
+                | "u64" | "u128" | "usize" => quote!(::pakem::__private::InputType::Int),
+                "f32" | "f64" => quote!(::pakem::__private::InputType::Float),
+                "bool" => quote!(::pakem::__private::InputType::Bool),
+                "NaiveDate" | "NaiveDateTime" | "DateTime" => {
+                    quote!(::pakem::__private::InputType::Date)
+                }
+                "Vec" => quote!(::pakem::__private::InputType::List),
+                "HashMap" | "BTreeMap" => quote!(::pakem::__private::InputType::Map),
+                _ => quote!(::pakem::__private::InputType::Str),
+            };
+        }
+    }
+    quote!(::pakem::__private::InputType::Str)
 }
 
 #[cfg(test)]
