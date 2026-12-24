@@ -4,7 +4,7 @@
   <img src="https://raw.githubusercontent.com/pakem-rs/framework/main/resources/images/logo.svg" alt="Pakem Framework Logo" width="120">
 </p>
 
-> **"Look like Laravel, Run at Rust Speed."**  
+> **"Pakem Framework — Konvensi Sederhana, Kecepatan Native Rust, Aman untuk Era AI."**  
 > _Procedural macros powering Pakem Framework & `pakem-orm` — Model ORM derivation, typed columns, lazy BLOB loading, lenient row decoding, and declarative form validation._
 
 [![Crates.io](https://img.shields.io/crates/v/pakem-derive.svg)](https://crates.io/crates/pakem-derive)
@@ -26,7 +26,7 @@
    - Mendukung kustomisasi tabel (`#[pakem(table = "dbo.pegawai", crate = "::pakem_orm")]` atau `#[table("nama_tabel")]`), primary key kustom (`#[primary_key]`), Smart Soft Deletes (`deleted_at: Option<String>`), serta relasi `has_many!`, `has_one!`, `belongs_to!`, `belongs_to_many!`.
 
 2. **`#[pakem_form]`**:
-   - Validasi form deklaratif dengan sintaks ekspresif ala Laravel: `#[rule("required|email|min:3|max:50")]`.
+   - Validasi form deklaratif dengan sintaks ekspresif dan ringkas: `#[rule("required|email|min:3|max:50")]`.
    - Mengubah aturan teks secara otomatis menjadi implementasi `validator::Validate` dan error pesan lokal tanpa konfigurasi manual yang berbelit-belit.
 
 3. **Controller, Request, View Composer & Service Macros (`#[controller]`, `#[request]`, `#[view_composer]`, `#[service]`, `#[transactional]`, `#[audit]`, `#[filter]`, `#[derive(Resource)]`)**:
@@ -91,7 +91,7 @@ let foto: Option<Vec<u8>> = Pegawai::native(db)
     .value(Pegawai::FOTO)
     .await?;
 
-// 3. Simpan & paginasi via Eloquent
+// 3. Simpan & paginasi via PakemModel
 let created = Pegawai::create(db, Pegawai { kd_pegawai: "PG-002".into(), nama: "Ani".into(), ..Default::default() }).await?;
 let page = Pegawai::paginate(db, 1, 15).await?;
 ```

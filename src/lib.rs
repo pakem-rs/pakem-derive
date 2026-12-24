@@ -1443,12 +1443,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
         impl #name {
             #(#typed_col_consts)*
 
-            /// Ambil semua record aktif (Laravel: Model::all())
+            /// Ambil semua record aktif (`Model::all()`).
             pub async fn all(pool: &#krate::database::connection::DatabasePool) -> Result<Vec<Self>, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::all(pool).await
             }
 
-            /// Ambil satu record berdasarkan ID. Mengembalikan `Ok(Some(item))` jika ada, `Ok(None)` jika tidak ada (Laravel: Model::find(id)).
+            /// Ambil satu record berdasarkan ID. Mengembalikan `Ok(Some(item))` jika ada, `Ok(None)` jika tidak ada (`Model::find(id)`).
             pub async fn find(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Option<Self>, #krate::__private::sqlx::Error> {
                 match <Self as #krate::database::model::Model>::find(pool, id).await {
                     Ok(item) => Ok(Some(item)),
@@ -1457,17 +1457,17 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 }
             }
 
-            /// Ambil satu record atau error jika tidak ada (Laravel: Model::findOrFail(id))
+            /// Ambil satu record atau error jika tidak ada (`Model::find_or_fail(id)`).
             pub async fn find_or_fail(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<Self, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::find(pool, id).await
             }
 
-            /// Hapus record berdasarkan primary key (Laravel: Model::destroy(id))
+            /// Hapus record berdasarkan primary key (`Model::destroy(id)`).
             pub async fn destroy(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, id).await
             }
 
-            /// Mulai QueryBuilder dinamis (Laravel: Model::query())
+            /// Mulai `QueryBuilder` dinamis (`Model::query()`).
             pub fn query<'a>(pool: &'a #krate::database::connection::DatabasePool) -> #krate::database::orm::QueryBuilder<'a, Self> {
                 <Self as #krate::database::model::Model>::query(pool)
             }
@@ -1477,7 +1477,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::native(pool)
             }
 
-            /// Query dengan kondisi WHERE column = value (Laravel: Model::where('col', 'val'))
+            /// Query dengan kondisi `WHERE column = value` (`Model::where_eq(col, val)`).
             pub fn where_eq<'a, V>(pool: &'a #krate::database::connection::DatabasePool, column: &'a str, value: V) -> #krate::database::orm::QueryBuilder<'a, Self>
             where
                 V: Into<#krate::database::cond::Value>,
@@ -1485,12 +1485,12 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::where_eq(pool, column, value)
             }
 
-            /// Shortcut untuk ORDER BY created_at DESC (Laravel: Model::latest())
+            /// Shortcut untuk `ORDER BY created_at DESC` (`Model::latest()`).
             pub fn latest<'a>(pool: &'a #krate::database::connection::DatabasePool) -> #krate::database::orm::QueryBuilder<'a, Self> {
                 <Self as #krate::database::model::Model>::latest(pool)
             }
 
-            /// Shortcut WHERE EXISTS relasi (Laravel: Model::whereHas)
+            /// Shortcut `WHERE EXISTS` relasi (`Model::where_has`).
             pub fn where_has<'a>(
                 pool: &'a #krate::database::connection::DatabasePool,
                 relation_table: &'a str,
@@ -1500,7 +1500,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::where_has(pool, relation_table, foreign_key, local_key)
             }
 
-            /// Shortcut WHERE NOT EXISTS relasi (Laravel: Model::whereDoesntHave)
+            /// Shortcut `WHERE NOT EXISTS` relasi (`Model::where_doesnt_have`).
             pub fn where_doesnt_have<'a>(
                 pool: &'a #krate::database::connection::DatabasePool,
                 relation_table: &'a str,
@@ -1510,7 +1510,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::where_doesnt_have(pool, relation_table, foreign_key, local_key)
             }
 
-            /// Paginasi data langsung dari model (Laravel: Model::paginate(15))
+            /// Paginasi data langsung dari model (`Model::paginate(db, page, per_page)`).
             pub async fn paginate(
                 pool: &#krate::database::connection::DatabasePool,
                 page: usize,
@@ -1519,17 +1519,17 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::paginate(pool, page, per_page).await
             }
 
-            /// Hitung total record aktif (Laravel: Model::count())
+            /// Hitung total record aktif (`Model::count()`).
             pub async fn count(pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::count(pool).await
             }
 
-            /// Simpan perubahan pada instance record ini ke database (Laravel: $model->save())
+            /// Simpan perubahan pada instance record ini ke database (`model.save()`).
             pub async fn save(&self, pool: &#krate::database::connection::DatabasePool) -> Result<i64, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::save(self, pool).await
             }
 
-            /// Buat & simpan record baru ke database, lalu kembalikan instance model dengan primary key terisi (Laravel: Model::create())
+            /// Buat & simpan record baru ke database, lalu kembalikan instance model dengan primary key terisi (`Model::create()`).
             pub async fn create(
                 pool: &#krate::database::connection::DatabasePool,
                 mut data: Self,
@@ -1539,37 +1539,37 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 Ok(data)
             }
 
-            /// Soft delete instance record ini (Laravel: $model->delete())
+            /// Soft delete instance record ini (`model.delete()`).
             pub async fn delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
-            /// Soft delete instance record ini (Laravel: $model->soft_delete())
+            /// Soft delete instance record ini (`model.soft_delete()`).
             pub async fn soft_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::delete(pool, self.#primary_key_ident as i64).await
             }
 
-            /// Pulihkan instance record ini dari soft delete (Laravel: $model->restore())
+            /// Pulihkan instance record ini dari soft delete (`model.restore()`).
             pub async fn restore(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::restore(pool, self.#primary_key_ident as i64).await
             }
 
-            /// Hapus permanen instance record ini dari database (Laravel: $model->forceDelete())
+            /// Hapus permanen instance record ini dari database (`model.force_delete()`).
             pub async fn force_delete(&self, pool: &#krate::database::connection::DatabasePool) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::force_delete(pool, self.#primary_key_ident as i64).await
             }
 
-            /// Pulihkan record berdasarkan ID (Laravel: Model::restore(id))
+            /// Pulihkan record berdasarkan ID (`Model::restore(id)`).
             pub async fn restore_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::restore(pool, id).await
             }
 
-            /// Hapus permanen record berdasarkan ID (Laravel: Model::forceDelete(id))
+            /// Hapus permanen record berdasarkan ID (`Model::force_delete(id)`).
             pub async fn force_delete_by_id(pool: &#krate::database::connection::DatabasePool, id: i64) -> Result<bool, #krate::__private::sqlx::Error> {
                 <Self as #krate::database::model::Model>::force_delete(pool, id).await
             }
 
-            /// Relasi Has Many (Laravel: $this->hasMany(Post::class, 'user_id'))
+            /// Relasi Has Many (`has_many`).
             pub async fn has_many<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<Vec<R>, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
@@ -1577,7 +1577,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::has_many::<R>(pool, foreign_key, self.#primary_key_ident as i64).await
             }
 
-            /// Relasi Has One (Laravel: $this->hasOne(Profile::class, 'user_id'))
+            /// Relasi Has One (`has_one`).
             pub async fn has_one<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key: &str) -> Result<R, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
@@ -1585,7 +1585,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::has_one::<R>(pool, foreign_key, self.#primary_key_ident as i64).await
             }
 
-            /// Relasi Belongs To (Laravel: $this->belongsTo(User::class, 'user_id'))
+            /// Relasi Belongs To (`belongs_to`).
             pub async fn belongs_to<R>(&self, pool: &#krate::database::connection::DatabasePool, foreign_key_id: i64) -> Result<R, #krate::__private::sqlx::Error>
             where
                 R: #krate::database::model::Model,
@@ -1593,7 +1593,7 @@ fn expand_pakem_model(input: &syn::DeriveInput) -> Result<proc_macro2::TokenStre
                 <Self as #krate::database::model::Model>::belongs_to::<R>(pool, foreign_key_id).await
             }
 
-            /// Relasi Belongs To Many (Laravel: $this->belongsToMany(Tag::class, 'post_tag', 'post_id', 'tag_id'))
+            /// Relasi Belongs To Many (`belongs_to_many`).
             pub async fn belongs_to_many<R>(
                 &self,
                 pool: &#krate::database::connection::DatabasePool,
