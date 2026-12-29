@@ -3,6 +3,7 @@ use quote::quote;
 use syn::{parse_macro_input, Attribute, ItemStruct, LitStr, Result};
 
 mod controller;
+mod fields;
 mod filter;
 mod middleware_provider;
 mod request;
@@ -89,6 +90,16 @@ pub fn resource_derive(input: TokenStream) -> TokenStream {
         Ok(ts) => ts.into(),
         Err(e) => e.into_compile_error().into(),
     }
+}
+
+/// Derive macro untuk menghasilkan struct pendamping `{Name}Fields` berisi konstanta
+/// `pakem::support::Field<Name, FieldTy>` untuk chaining koleksi tanpa closure.
+#[proc_macro_derive(PakemFields)]
+pub fn derive_pakem_fields(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as syn::DeriveInput);
+    fields::expand_pakem_fields(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 #[proc_macro_attribute]
 pub fn request(attr: TokenStream, item: TokenStream) -> TokenStream {
