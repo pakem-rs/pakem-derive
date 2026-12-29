@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [1.7.0] - 2026-12-29
+
+### ✨ `#[derive(PakemFields)]` & Penyelarasan Identitas Mandiri
+- **Zero-Closure Field Pointers (`src/fields.rs`, `src/lib.rs`)**:
+  - Menambahkan `#[derive(PakemFields)]` yang menghasilkan struct pendamping `{Name}Fields` berisi konstanta zero-cost `::pakem::support::Field<Name, FieldTy>` dengan visibilitas field yang dipertahankan, `#[allow(non_upper_case_globals)]`, serta error compile-time yang jelas untuk generic struct, enum, dan tuple/unit struct.
+- **Identitas Mandiri (`Cargo.toml`, `README.md`, `src/lib.rs`)**:
+  - Membersihkan metadata dan komentar doc proc-macro ke terminologi mandiri Pakem.
+
+---
+
 ## [1.6.0] - 2026-12-21
 
 ### ✨ Feature `manifest` — Zero-Alloc `ManifestEntry` Emission
